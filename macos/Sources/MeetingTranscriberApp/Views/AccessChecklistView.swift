@@ -2,7 +2,8 @@ import SwiftUI
 import MeetingTranscriberKit
 
 /// The HuggingFace access checklist: one line for the token and one per gated
-/// model, each granted, missing, waiting or not checked.
+/// model, each granted, missing or not checked (a pending gate shows as missing
+/// with its own icon and message, EC-8).
 /// Spec: docs/specs/guided-huggingface-setup.md (BR-9..BR-12, BR-14).
 /// Plan: docs/plans/guided-huggingface-setup/plan.md (TD-5, TD-6). Copy comes
 /// from `AccessChecklistPresentation`; this view only lays it out.

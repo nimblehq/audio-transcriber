@@ -43,7 +43,9 @@ public struct AccessChecklistPresentation: Equatable {
         switch status {
         case .granted: return "Granted"
         case .missing: return "Missing"
-        case .pending: return "Waiting for approval"
+        // BR-9 has three states; EC-8 shows a pending gate as a missing line
+        // whose message explains the wait.
+        case .pending: return "Missing"
         case .notChecked: return "Not checked"
         }
     }

@@ -27,7 +27,8 @@ func runAccessChecklistPresentationTests() {
     suite("Checklist: pending model explains the wait (EC-8)") {
         let json = AccessFixtures.check(outcome: "action_needed", statuses: ["granted", "granted", "pending"])
         let line = AccessChecklistPresentation(result: AccessFixtures.decodeCheck(json)).lines[3]
-        expectEqual(line.statusLabel, "Waiting for approval", "label")
+        expectEqual(line.statusLabel, "Missing", "shown as missing (BR-9)")
+        expect(line.message?.contains("approval") == true, "explains the wait")
         expect(line.message?.contains("Check again") == true, "offers Check again")
         expect(line.actionURL != nil, "keeps the page button")
     }
