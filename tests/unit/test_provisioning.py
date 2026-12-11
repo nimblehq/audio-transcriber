@@ -369,6 +369,24 @@ class TestDownloadGate:
 
         assert provisioning.status().download_failure is DownloadFailure.OTHER
 
+    def test_other_failure_text_is_redacted(self, monkeypatch):
+        """BR-14: a token embedded in third-party error text never reaches the client."""
+        provisioning.set_token("")
+
+        def _boom():
+            def _dl(repo):
+                raise RuntimeError("401 for hf_TESTTOKEN0123456789abcdef")
+
+            return _dl
+
+        monkeypatch.setattr(provisioning, "_snapshot_downloader", _boom)
+
+        provisioning._run_download()
+
+        error = provisioning.status().download_error
+        assert "hf_TESTTOKEN0123456789abcdef" not in error
+        assert "401" in error
+
 
 class TestStartDownloadState:
     def test_reports_downloading_at_once(self, monkeypatch):

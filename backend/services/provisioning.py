@@ -24,6 +24,7 @@ from backend.schemas import (
     ProvisioningStatus,
 )
 from backend.services import align_models, hf_access, service_config
+from backend.services.logging_setup import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -218,7 +219,8 @@ def _run_download() -> None:
         logger.info("Provisioning complete")
     except Exception as exc:  # noqa: BLE001 - surfaced to the client via status
         logger.exception("Model download failed")
-        _set_state(state=DownloadState.FAILED, error=str(exc), failure=DownloadFailure.OTHER)
+        # BR-14: never surface a secret from third-party error text.
+        _set_state(state=DownloadState.FAILED, error=redact_secrets(str(exc)), failure=DownloadFailure.OTHER)
 
 
 def start_download() -> ProvisioningStatus:
