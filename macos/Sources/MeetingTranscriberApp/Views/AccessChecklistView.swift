@@ -18,6 +18,7 @@ struct AccessChecklistView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(presentation.summary)
+                .fixedSize(horizontal: false, vertical: true)
             if let detail = presentation.detail {
                 Text(detail)
                     .font(.caption.monospaced())
@@ -55,7 +56,9 @@ struct AccessChecklistView: View {
                     Text(line.statusLabel).font(.caption).foregroundStyle(color(for: line.status))
                 }
                 if let message = line.message {
+                    // Wrap instead of truncating inside the wizard's ScrollView.
                     Text(message).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let url = line.actionURL, let title = line.actionTitle {
                     Button(title) { openURL(url) }
