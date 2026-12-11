@@ -11,10 +11,19 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import config
-from backend.schemas import DownloadState, ProvisioningStatus
-from backend.services import align_models, service_config
+from backend.schemas import (
+    AccessCheck,
+    AccessOutcome,
+    DownloadFailure,
+    DownloadState,
+    GatedModel,
+    HFSetupGuide,
+    ProvisioningStatus,
+)
+from backend.services import align_models, hf_access, service_config
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +43,67 @@ logger = logging.getLogger(__name__)
 #       diarization step (all speakers UNKNOWN); now it fails provisioning (#150).
 PROVISIONING_VERSION = 4
 
+
+@dataclass(frozen=True)
+class DiarizationModel:
+    repo_id: str
+    display_name: str
+    gated: bool
+
+
+# The one declaration of the diarization models (guided-huggingface-setup BR-3,
+# plan TD-2). The download list, the access checklist and the guided steps all
+# derive from it, so a model added here shows up everywhere with no other change.
+DIARIZATION_MODELS: tuple[DiarizationModel, ...] = (
+    DiarizationModel("pyannote/segmentation-3.0", "Segmentation 3.0", gated=True),
+    DiarizationModel("pyannote/speaker-diarization-3.1", "Speaker diarization 3.1", gated=True),
+    # Embedding model referenced by speaker-diarization-3.1's config and loaded
+    # when the pipeline is instantiated. Not fetching it here made the bundled
+    # service download it lazily at the diarization step (70%), over plain HTTP
+    # into the isolated bundle cache, with no timeout — hanging the job.
+    # Pre-fetch it so diarization runs entirely offline. Public, so never on
+    # the checklist.
+    DiarizationModel("pyannote/wespeaker-voxceleb-resnet34-LM", "WeSpeaker embedding", gated=False),
+    # PLDA model pyannote-audio 4.x loads (plda/ subfolder) when the pipeline is
+    # instantiated; speaker-diarization-3.1's config does not override it. Gated —
+    # pre-fetching it here surfaces a missing access grant in the setup wizard
+    # instead of a silent mid-run 403 (#150).
+    DiarizationModel("pyannote/speaker-diarization-community-1", "Speaker diarization community-1", gated=True),
+)
+
+# Token-creation page with the classic Read type pre-selected (plan TD-7).
+HF_TOKEN_CREATE_URL = "https://huggingface.co/settings/tokens/new?tokenType=read"
+
+# Plain-language download error when access is incomplete (BR-14, plan TD-4).
+ACCESS_FAILURE_MESSAGE = "HuggingFace access is incomplete: the token or a model's conditions need attention."
+
+
+def model_page_url(repo_id: str) -> str:
+    return f"https://huggingface.co/{repo_id}"
+
+
+def gated_models() -> list[GatedModel]:
+    """The gated diarization models, in declaration order (BR-2, BR-3)."""
+    return [
+        GatedModel(repo_id=m.repo_id, display_name=m.display_name, page_url=model_page_url(m.repo_id))
+        for m in DIARIZATION_MODELS
+        if m.gated
+    ]
+
+
 _lock = threading.Lock()
-_state: dict = {"state": DownloadState.IDLE, "progress": 0, "error": None}
+_state: dict = {"state": DownloadState.IDLE, "progress": 0, "error": None, "failure": None}
 _thread: threading.Thread | None = None
+
+# Single-flight guard for the access check (EC-11, plan TD-3). Held while a
+# check calls HuggingFace; the route refuses at once, the download thread waits.
+_check_lock = threading.Lock()
+# Last check result, keyed to the token it checked: ``(token, result)``.
+_last_check: tuple[str, AccessCheck] | None = None
+
+
+class CheckInProgress(Exception):
+    """An access check is already running."""
 
 
 def _set_state(**kwargs) -> None:
@@ -67,21 +134,7 @@ def required_repos() -> list[str]:
     cfg = service_config.load()
     repos = [_whisper_repo(cfg.whisper_model)]
     if cfg.hf_token:
-        repos += [
-            "pyannote/segmentation-3.0",
-            "pyannote/speaker-diarization-3.1",
-            # Embedding model referenced by speaker-diarization-3.1's config and
-            # loaded when the pipeline is instantiated. Not fetching it here made
-            # the bundled service download it lazily at the diarization step (70%),
-            # over plain HTTP into the isolated bundle cache, with no timeout —
-            # hanging the job. Pre-fetch it so diarization runs entirely offline.
-            "pyannote/wespeaker-voxceleb-resnet34-LM",
-            # PLDA model pyannote-audio 4.x loads (plda/ subfolder) when the
-            # pipeline is instantiated; speaker-diarization-3.1's config does not
-            # override it. Gated — pre-fetching it here surfaces a missing access
-            # grant in the setup wizard instead of a silent mid-run 403 (#150).
-            "pyannote/speaker-diarization-community-1",
-        ]
+        repos += [m.repo_id for m in DIARIZATION_MODELS]
     # HF alignment models for the configured languages (torch-native and unknown
     # codes contribute nothing). Deduped against the list already assembled so a
     # repo is never counted twice in the download progress.
@@ -104,9 +157,52 @@ def _snapshot_downloader() -> Callable[[str], None]:
     return _download
 
 
+def _stored_token() -> str:
+    return service_config.load().hf_token.strip()
+
+
+def _last_result_for(token: str) -> AccessCheck | None:
+    with _lock:
+        if _last_check is not None and _last_check[0] == token:
+            return _last_check[1]
+    return None
+
+
+def check_access(*, wait: bool = False, reuse_granted: bool = False) -> AccessCheck:
+    """Check the stored token and each gated model; download nothing (BR-8).
+
+    Without ``wait``, raise ``CheckInProgress`` at once when a check is running
+    (EC-11). With ``reuse_granted``, return the last ``all_granted`` result for the
+    same token instead of calling HuggingFace again (R-4).
+    """
+    global _last_check
+    if not _check_lock.acquire(blocking=wait):
+        raise CheckInProgress
+    try:
+        token = _stored_token()
+        if reuse_granted:
+            last = _last_result_for(token)
+            if last is not None and last.outcome is AccessOutcome.ALL_GRANTED:
+                return last
+        result = hf_access.run_check(token, gated_models())
+        with _lock:
+            _last_check = (token, result)
+        return result
+    finally:
+        _check_lock.release()
+
+
 def _run_download() -> None:
     try:
-        _set_state(state=DownloadState.DOWNLOADING, progress=0, error=None)
+        _set_state(state=DownloadState.DOWNLOADING, progress=0, error=None, failure=None)
+        # BR-13 / TD-4: with a token, check access before downloading anything,
+        # Whisper included. Any gap ends the run without a download.
+        if _stored_token():
+            check = check_access(wait=True, reuse_granted=True)
+            if check.outcome is not AccessOutcome.ALL_GRANTED:
+                logger.warning("Provisioning stopped: HuggingFace access check returned %s", check.outcome.value)
+                _set_state(state=DownloadState.FAILED, error=ACCESS_FAILURE_MESSAGE, failure=DownloadFailure.ACCESS)
+                return
         repos = required_repos()
         download = _snapshot_downloader()
         for index, repo in enumerate(repos):
@@ -122,7 +218,7 @@ def _run_download() -> None:
         logger.info("Provisioning complete")
     except Exception as exc:  # noqa: BLE001 - surfaced to the client via status
         logger.exception("Model download failed")
-        _set_state(state=DownloadState.FAILED, error=str(exc))
+        _set_state(state=DownloadState.FAILED, error=str(exc), failure=DownloadFailure.OTHER)
 
 
 def start_download() -> ProvisioningStatus:
@@ -150,10 +246,16 @@ def models_ready() -> bool:
 
 
 def set_token(token: str) -> ProvisioningStatus:
-    """Store the HuggingFace token locally (BR-8). Empty disables diarization."""
+    """Store the HuggingFace token locally (BR-8). Empty disables diarization.
+
+    Clears the last access check: it belonged to the previous token.
+    """
+    global _last_check
     cfg = service_config.load()
     cfg.hf_token = token.strip()
     service_config.save(cfg)
+    with _lock:
+        _last_check = None
     return status()
 
 
@@ -173,4 +275,8 @@ def status() -> ProvisioningStatus:
         download_state=st["state"],
         download_progress=st["progress"],
         download_error=st["error"],
+        download_failure=st["failure"] if st["state"] is DownloadState.FAILED else None,
+        hf_setup=HFSetupGuide(token_create_url=HF_TOKEN_CREATE_URL, gated_models=gated_models()),
+        access_check=_last_result_for(cfg.hf_token.strip()),
+        access_check_running=_check_lock.locked(),
     )

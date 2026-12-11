@@ -274,6 +274,69 @@ class HealthResponse(BaseModel):
     diarization_available: bool
 
 
+class DownloadFailure(str, Enum):
+    """Why a model download failed: missing HuggingFace access, or anything else."""
+
+    ACCESS = "access"
+    OTHER = "other"
+
+
+class LineStatus(str, Enum):
+    """Status of one checklist line (guided-huggingface-setup BR-9)."""
+
+    GRANTED = "granted"
+    MISSING = "missing"
+    PENDING = "pending"
+    NOT_CHECKED = "not_checked"
+
+
+class AccessOutcome(str, Enum):
+    """Overall result of a HuggingFace access check (plan Derived Fields)."""
+
+    ALL_GRANTED = "all_granted"
+    ACTION_NEEDED = "action_needed"
+    NO_TOKEN = "no_token"
+    INVALID_TOKEN = "invalid_token"
+    UNREACHABLE = "unreachable"
+    RATE_LIMITED = "rate_limited"
+    ERROR = "error"
+
+
+class TokenCheck(BaseModel):
+    status: LineStatus
+    account: str | None = None
+    role: str | None = None
+    can_read_gated_repos: bool | None = None
+
+
+class GatedModel(BaseModel):
+    repo_id: str
+    display_name: str
+    page_url: str
+
+
+class ModelAccess(GatedModel):
+    status: LineStatus
+
+
+class AccessCheck(BaseModel):
+    """Result of ``POST /api/provisioning/access-check`` (plan C-1). Facts only:
+    the macOS app owns every user-facing sentence. Never contains the token."""
+
+    outcome: AccessOutcome
+    token: TokenCheck
+    models: list[ModelAccess]
+    detail: str | None = None
+    checked_at: datetime
+
+
+class HFSetupGuide(BaseModel):
+    """Data the guided setup needs, from the same source as the download list (BR-3)."""
+
+    token_create_url: str
+    gated_models: list[GatedModel]
+
+
 class ProvisioningStatus(BaseModel):
     provisioning_completed: bool
     models_present: bool
@@ -282,6 +345,10 @@ class ProvisioningStatus(BaseModel):
     download_state: DownloadState = DownloadState.IDLE
     download_progress: int = 0
     download_error: str | None = None
+    download_failure: DownloadFailure | None = None
+    hf_setup: HFSetupGuide
+    access_check: AccessCheck | None = None
+    access_check_running: bool = False
 
 
 class TokenUpdate(BaseModel):
