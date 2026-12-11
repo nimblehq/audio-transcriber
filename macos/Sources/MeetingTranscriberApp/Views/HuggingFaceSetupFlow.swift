@@ -117,7 +117,7 @@ struct HuggingFaceSetupFlow: View {
 
     private func failed(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("The model download failed", systemImage: "exclamationmark.triangle.fill")
+            Label("Setup could not continue", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange).font(.headline)
             Text(message).foregroundStyle(.secondary)
             HStack {

@@ -45,7 +45,7 @@ public enum HuggingFaceSetupPhase: Equatable {
 /// (plan TD-1, TD-4); this type only sequences the calls.
 public final class HuggingFaceSetupModel {
     static let genericFailure = "The model download failed. Check your connection and try again."
-    static let checkLostFailure = "The access check did not finish. Select Check again."
+    static let checkLostFailure = "The access check did not finish. Select Retry to try again."
 
     public private(set) var phase: HuggingFaceSetupPhase
     private let client: APIClient
