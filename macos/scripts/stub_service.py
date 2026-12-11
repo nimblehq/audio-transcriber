@@ -39,8 +39,61 @@ _state = {
     "download_state": "idle",
     "download_progress": 0,
     "download_error": None,
+    "download_failure": None,
+    "access_check": None,
+    "access_check_running": False,
 }
 _lock = threading.Lock()
+
+# --- HuggingFace access check (guided-huggingface-setup, plan C-1/C-2) --------
+# Scripted from the pasted token so the setup flow can be exercised by hand:
+#   a token containing "invalid"  -> invalid_token (token line missing)
+#   a token containing "missing"  -> action_needed (second model missing)
+#   a token containing "offline"  -> unreachable
+#   any other non-empty token     -> all_granted
+_GATED = [
+    ("pyannote/segmentation-3.0", "Segmentation 3.0"),
+    ("pyannote/speaker-diarization-3.1", "Speaker diarization 3.1"),
+    ("pyannote/speaker-diarization-community-1", "Speaker diarization community-1"),
+]
+_state["hf_setup"] = {
+    "token_create_url": "https://huggingface.co/settings/tokens/new?tokenType=read",
+    "gated_models": [
+        {"repo_id": repo, "display_name": name, "page_url": f"https://huggingface.co/{repo}"} for repo, name in _GATED
+    ],
+}
+_token = {"value": ""}
+_ACCESS_FAILURE_MESSAGE = "HuggingFace access is incomplete: the token or a model's conditions need attention."
+
+
+def _access_check(token: str) -> dict:
+    def lines(statuses: list[str]) -> list[dict]:
+        return [
+            {"repo_id": repo, "display_name": name, "page_url": f"https://huggingface.co/{repo}", "status": status}
+            for (repo, name), status in zip(_GATED, statuses)
+        ]
+
+    granted_token = {"status": "granted", "account": "demo-user", "role": "read", "can_read_gated_repos": None}
+    unchecked = ["not_checked"] * len(_GATED)
+    if not token:
+        outcome, token_line, statuses = "no_token", {"status": "not_checked"}, unchecked
+    elif "invalid" in token:
+        outcome, token_line, statuses = "invalid_token", {"status": "missing"}, unchecked
+    elif "offline" in token:
+        outcome, token_line, statuses = "unreachable", {"status": "not_checked"}, unchecked
+    elif "missing" in token:
+        outcome, token_line = "action_needed", granted_token
+        statuses = ["granted", "missing"] + ["granted"] * (len(_GATED) - 2)
+    else:
+        outcome, token_line, statuses = "all_granted", granted_token, ["granted"] * len(_GATED)
+    return {
+        "outcome": outcome,
+        "token": token_line,
+        "models": lines(statuses),
+        "detail": None,
+        "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
 
 # --- Canned meeting fixture ------------------------------------------------
 # One READY meeting is enough to render the list, detail tabs, transcript
@@ -176,7 +229,19 @@ DEMO_AUDIO = _silent_wav(DEMO_DURATION)
 
 def _simulate_download() -> None:
     with _lock:
-        _state.update(download_state="downloading", download_progress=0, download_error=None)
+        _state.update(download_state="downloading", download_progress=0, download_error=None, download_failure=None)
+        token = _token["value"]
+    if token:
+        check = _access_check(token)
+        if check["outcome"] != "all_granted":
+            with _lock:
+                _state.update(
+                    download_state="failed",
+                    download_failure="access",
+                    download_error=_ACCESS_FAILURE_MESSAGE,
+                    access_check=check,
+                )
+            return
     for pct in range(0, 101, 20):
         time.sleep(0.5)
         with _lock:
@@ -324,8 +389,16 @@ class Handler(BaseHTTPRequestHandler):
             except json.JSONDecodeError:
                 token = ""
             with _lock:
-                _state["diarization_available"] = bool(token)
+                _token["value"] = token.strip()
+                _state["diarization_available"] = bool(token.strip())
+                _state["access_check"] = None
                 self._send(200, dict(_state))
+        elif path == "/api/provisioning/access-check":
+            time.sleep(0.5)  # long enough to see the "Checking…" state
+            with _lock:
+                check = _access_check(_token["value"])
+                _state["access_check"] = check
+                self._send(200, check)
         elif path == "/api/provisioning/models":
             threading.Thread(target=_simulate_download, daemon=True).start()
             time.sleep(0.05)
