@@ -130,6 +130,43 @@ func runModelDecodingTests() {
         expectEqual(analysis?.emotions.first?.primaryEmotion, .unknown, "unknown emotion → .unknown")
     }
 
+    suite("ProvisioningStatus without the access-check fields (older service)") {
+        let json = """
+        {"provisioning_completed":false,"models_present":false,"whisper_model":"large-v3",
+         "diarization_available":false,"download_state":"idle","download_progress":0,"download_error":null}
+        """
+        let status = decode(ProvisioningStatus.self, json)
+        expect(status != nil, "still decodes")
+        expectNil(status?.hfSetup, "no guide")
+        expectNil(status?.accessCheck, "no check")
+        expectNil(status?.downloadFailure, "no failure kind")
+        expectEqual(status?.accessCheckRunning, false, "not running")
+    }
+
+    suite("ProvisioningStatus with the access-check fields (C-2)") {
+        let json = AccessFixtures.status(state: "failed", error: "x", failure: "access",
+                                         accessCheck: AccessFixtures.twoOfThree, running: true)
+        let status = decode(ProvisioningStatus.self, json)
+        expectEqual(status?.downloadFailure, .access, "failure kind")
+        expectEqual(status?.accessCheckRunning, true, "running flag")
+        expectEqual(status?.hfSetup?.gatedModels.count, 3, "three gated models")
+        expectEqual(status?.hfSetup?.tokenCreateUrl,
+                    "https://huggingface.co/settings/tokens/new?tokenType=read", "token link")
+        expectEqual(status?.accessCheck?.outcome, .actionNeeded, "last check")
+    }
+
+    suite("AccessCheck (C-1)") {
+        let check = decode(AccessCheck.self, AccessFixtures.twoOfThree)
+        expectEqual(check?.token.status, .granted, "token status")
+        expectEqual(check?.token.account, "jdoe", "account")
+        expectNil(check?.token.canReadGatedRepos, "null gated flag")
+        expectEqual(check?.models.map(\.status), [.granted, .missing, .granted], "model statuses")
+        expectEqual(check?.models[1].pageUrl, "https://huggingface.co/pyannote/speaker-diarization-3.1", "page url")
+        let future = decode(AccessCheck.self, AccessFixtures.check(outcome: "brand_new", statuses: ["weird", "granted", "granted"]))
+        expectEqual(future?.outcome, .error, "unknown outcome → error")
+        expectEqual(future?.models[0].status, .notChecked, "unknown status → not checked")
+    }
+
     suite("AnalysisPromptResponse") {
         let prompt = decode(AnalysisPromptResponse.self, #"{"prompt":"Analyze this."}"#)
         expectEqual(prompt?.prompt, "Analyze this.", "prompt body")

@@ -9,7 +9,7 @@ final class AppState: ObservableObject {
     enum Phase {
         case starting
         case serviceFailed(String)
-        case setup(ProvisioningController, APIClient)
+        case setup(HuggingFaceSetupModel, APIClient)
         case ready(APIClient)
     }
 
@@ -113,7 +113,7 @@ final class AppState: ObservableObject {
             let status = try await client.provisioning()
             resolved = status.provisioningCompleted
                 ? .ready(client)
-                : .setup(ProvisioningController(client: client, initial: status), client)
+                : .setup(HuggingFaceSetupModel(client: client, initial: status), client)
         } catch {
             // Provisioning is unreachable but health passed — still let the user in
             // to browse existing meetings (offline-first, EC-7); new transcription
