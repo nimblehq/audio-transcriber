@@ -227,6 +227,9 @@ def start_download() -> ProvisioningStatus:
     with _lock:
         already_running = _thread is not None and _thread.is_alive()
     if not already_running:
+        # Report the new run at once, so the response never shows the previous
+        # run's failed state (and a stale checklist) before the thread starts.
+        _set_state(state=DownloadState.DOWNLOADING, progress=0, error=None, failure=None)
         thread = threading.Thread(target=_run_download, name="model-download", daemon=True)
         with _lock:
             _thread = thread

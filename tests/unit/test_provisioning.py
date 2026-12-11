@@ -368,3 +368,19 @@ class TestDownloadGate:
         provisioning._run_download()
 
         assert provisioning.status().download_failure is DownloadFailure.OTHER
+
+
+class TestStartDownloadState:
+    def test_reports_downloading_at_once(self, monkeypatch):
+        """A restart never echoes the previous run's failure."""
+        provisioning.set_token("")
+        provisioning._set_state(state=DownloadState.FAILED, error="old", failure=DownloadFailure.ACCESS)
+        gate = threading.Event()
+        monkeypatch.setattr(provisioning, "_run_download", gate.wait)
+
+        status = provisioning.start_download()
+        gate.set()
+        provisioning._thread.join(timeout=5)
+
+        assert status.download_state is DownloadState.DOWNLOADING
+        assert status.download_failure is None
