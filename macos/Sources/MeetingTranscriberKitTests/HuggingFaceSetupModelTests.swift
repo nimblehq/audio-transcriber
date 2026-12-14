@@ -37,7 +37,7 @@ private func ok(_ json: String) -> MockURLProtocol.Stub { .init(status: 200, bod
 func runHuggingFaceSetupModelTests() {
     suite("Setup phase from status") {
         expectEqual(HuggingFaceSetupPhase.from(AccessFixtures.decodeStatus(AccessFixtures.status())),
-                    .enteringToken, "idle → token entry")
+                    .step(.intro), "idle → intro (#159 AC-1)")
         let accessFailed = AccessFixtures.status(state: "failed", error: "HuggingFace access is incomplete",
                                                  failure: "access", accessCheck: AccessFixtures.twoOfThree)
         expectEqual(HuggingFaceSetupPhase.from(AccessFixtures.decodeStatus(accessFailed)),
@@ -46,6 +46,30 @@ func runHuggingFaceSetupModelTests() {
         let otherFailed = AccessFixtures.status(state: "failed", error: "disk full", failure: "other")
         expectEqual(HuggingFaceSetupPhase.from(AccessFixtures.decodeStatus(otherFailed)),
                     .failed(message: "disk full"), "other failure → failed")
+    }
+
+    suite("Next and Back walk the guided steps in order and stop at both ends (BR-1)") {
+        let model = makeModel()
+        expectEqual(model.phase, .step(.intro), "opens on the intro")
+        expectEqual(model.back(), .step(.intro), "back on the intro stays")
+        expectEqual(model.next(), .step(.account), "1. account")
+        expectEqual(model.next(), .step(.conditions), "2. conditions")
+        expectEqual(model.next(), .step(.createToken), "3. create token")
+        expectEqual(model.next(), .step(.pasteToken), "4. paste token")
+        expectEqual(model.next(), .step(.pasteToken), "next on the last step stays")
+        expectEqual(model.back(), .step(.createToken), "back one step")
+    }
+
+    suite("Next and Back do nothing outside the guided steps") {
+        let failed = AccessFixtures.status(state: "failed", error: "disk full", failure: "other")
+        let model = makeModel(failed)
+        expectEqual(model.next(), .failed(message: "disk full"), "next ignored")
+        expectEqual(model.back(), .failed(message: "disk full"), "back ignored")
+    }
+
+    suite("The model keeps the guide data from provisioning (BR-3)") {
+        let model = makeModel()
+        expectEqual(model.guide?.gatedModels.map(\.repoId), AccessFixtures.models.map(\.repo), "gated models")
     }
 
     suite("Submit trims the token, then checks; all granted starts the download (EC-1, BR-13)") {
@@ -171,6 +195,26 @@ func runHuggingFaceSetupModelTests() {
             expectEqual(phase, .downloading(progress: 1), "downloads Whisper")
         }
         expect(log.bodies[0].contains("\"hf_token\":\"\""), "posts an empty token")
+        expectEqual(log.count("/access-check"), 0, "no access check when skipping")
+    }
+
+    suite("Skip from any step finishes setup with transcription only (BR-17)") {
+        let log = RequestLog()
+        MockURLProtocol.handler = { request, body in
+            log.add(request, body)
+            let path = request.url!.path
+            if path.hasSuffix("/models") { return ok(AccessFixtures.status(state: "downloading", progress: 50)) }
+            if path.hasSuffix("/provisioning/token") { return ok(AccessFixtures.status()) }
+            return ok(#"{"provisioning_completed":true,"models_present":true,"whisper_model":"large-v3","diarization_available":false,"download_state":"completed","download_progress":100}"#)
+        }
+        runBlockingHF {
+            let model = makeModel()
+            _ = model.next()
+            _ = model.next()
+            expectEqual(model.phase, .step(.conditions), "on a middle step")
+            expectEqual(await model.skip(), .downloading(progress: 50), "Whisper download starts")
+            expectEqual(await model.refresh(), .completed(diarizationAvailable: false), "setup finishes")
+        }
         expectEqual(log.count("/access-check"), 0, "no access check when skipping")
     }
 }

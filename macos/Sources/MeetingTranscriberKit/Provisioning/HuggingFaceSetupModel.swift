@@ -1,14 +1,14 @@
 import Foundation
 
 /// Phases of the shared HuggingFace setup flow.
-/// Spec: docs/specs/guided-huggingface-setup.md (BR-8..BR-14).
+/// Spec: docs/specs/guided-huggingface-setup.md (BR-1, BR-8..BR-17).
 /// Plan: docs/plans/guided-huggingface-setup/plan.md (TD-6, State Transitions, C-3).
 ///
-/// #158 starts the flow at `enteringToken`; #159 adds the guided step phases
-/// before it, and #161 adds the "entry with a stored token" path.
+/// The flow opens on the intro, then walks the guided steps (#159); the last
+/// step holds the token field. #161 adds the "entry with a stored token" path.
 public enum HuggingFaceSetupPhase: Equatable {
-    /// Token field (optional; Skip is always available).
-    case enteringToken
+    /// A guided step; `.pasteToken` holds the token field. Skip is always available.
+    case step(GuidedStep)
     /// An access check is running. "Check again" is ignored meanwhile (EC-11).
     case checking
     /// The check found a gap: show the checklist and "Check again".
@@ -35,7 +35,7 @@ public enum HuggingFaceSetupPhase: Equatable {
             }
             return .failed(message: status.downloadError ?? HuggingFaceSetupModel.genericFailure)
         case .idle:
-            return .enteringToken
+            return .step(.intro)
         }
     }
 }
@@ -48,6 +48,8 @@ public final class HuggingFaceSetupModel {
     static let checkLostFailure = "The access check did not finish. Select Retry to try again."
 
     public private(set) var phase: HuggingFaceSetupPhase
+    /// Gated models and token link for the guided steps (C-2, BR-3).
+    public private(set) var guide: HFSetupGuide?
     private let client: APIClient
     private let pollInterval: UInt64
     private let maxPolls: Int
@@ -62,6 +64,7 @@ public final class HuggingFaceSetupModel {
                 pollInterval: UInt64 = 1_000_000_000, maxPolls: Int = 60) {
         self.client = client
         self.phase = HuggingFaceSetupPhase.from(initial)
+        self.guide = initial.hfSetup
         self.pollInterval = pollInterval
         self.maxPolls = maxPolls
     }
@@ -69,6 +72,24 @@ public final class HuggingFaceSetupModel {
     /// Whether "Check again" would start a new check now.
     public var isChecking: Bool {
         lock.withLock { checkInFlight }
+    }
+
+    /// Move to the next guided step (BR-1). Ignored outside the steps and on the last one.
+    @discardableResult
+    public func next() -> HuggingFaceSetupPhase {
+        if case let .step(current) = phase, let following = current.nextStep {
+            phase = .step(following)
+        }
+        return phase
+    }
+
+    /// Move to the previous guided step. Ignored outside the steps and on the intro.
+    @discardableResult
+    public func back() -> HuggingFaceSetupPhase {
+        if case let .step(current) = phase, let previous = current.previousStep {
+            phase = .step(previous)
+        }
+        return phase
     }
 
     /// Store the trimmed token (EC-1), then check access.
@@ -96,7 +117,7 @@ public final class HuggingFaceSetupModel {
     @discardableResult
     public func refresh() async -> HuggingFaceSetupPhase {
         do {
-            phase = HuggingFaceSetupPhase.from(try await client.provisioning())
+            apply(try await client.provisioning())
         } catch {
             phase = .failed(message: Self.message(for: error))
         }
@@ -182,14 +203,24 @@ public final class HuggingFaceSetupModel {
 
     private func startDownload() async -> HuggingFaceSetupPhase {
         do {
-            let next = HuggingFaceSetupPhase.from(try await client.startModelDownload())
+            let status = try await client.startModelDownload()
             // The service starts the download thread before it reports state, so
             // a fresh run can still read as idle: show it as starting.
-            phase = next == .enteringToken ? .downloading(progress: 0) : next
+            if status.downloadState == .idle && !status.provisioningCompleted {
+                phase = .downloading(progress: 0)
+                guide = status.hfSetup ?? guide
+            } else {
+                apply(status)
+            }
         } catch {
             phase = .failed(message: Self.message(for: error))
         }
         return phase
+    }
+
+    private func apply(_ status: ProvisioningStatus) {
+        phase = HuggingFaceSetupPhase.from(status)
+        guide = status.hfSetup ?? guide
     }
 
     private static func message(for error: Error) -> String {

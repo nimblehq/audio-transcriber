@@ -2,10 +2,9 @@ import SwiftUI
 import MeetingTranscriberKit
 
 /// Native first-run setup (native-macos-app BR-12/13/14). Hosts the shared
-/// HuggingFace setup flow: token, access checklist, then the model download.
-/// Spec: docs/specs/guided-huggingface-setup.md. Plan:
-/// docs/plans/guided-huggingface-setup/plan.md (TD-6). #159 adds the guided
-/// steps and the intro copy.
+/// HuggingFace setup flow: intro, guided steps, access checklist, then the
+/// model download. Spec: docs/specs/guided-huggingface-setup.md. Plan:
+/// docs/plans/guided-huggingface-setup/plan.md (TD-6).
 struct SetupWizardView: View {
     let model: HuggingFaceSetupModel
     let onComplete: () -> Void
