@@ -1,10 +1,11 @@
 import SwiftUI
 import MeetingTranscriberKit
 
-/// The shared HuggingFace setup flow: token entry, access check, checklist,
-/// then the model download. Hosted by the setup wizard (#158) and, from #161,
-/// by Settings. #159 adds the guided steps before the token entry.
-/// Spec: docs/specs/guided-huggingface-setup.md (BR-8..BR-17).
+/// The shared HuggingFace setup flow: intro and guided steps (#159), token
+/// entry, access check, checklist, then the model download. Hosted by the setup
+/// wizard and, from #161, by Settings. "Skip for now" is on every screen and
+/// explains what is lost before it finishes setup (BR-15..BR-17).
+/// Spec: docs/specs/guided-huggingface-setup.md (BR-1..BR-17).
 /// Plan: docs/plans/guided-huggingface-setup/plan.md (TD-6, State Transitions).
 struct HuggingFaceSetupFlow: View {
     let model: HuggingFaceSetupModel
@@ -15,6 +16,7 @@ struct HuggingFaceSetupFlow: View {
     @State private var lastResult: AccessCheck?
     @State private var token = ""
     @State private var busy = false
+    @State private var confirmingSkip = false
 
     init(model: HuggingFaceSetupModel, onComplete: @escaping () -> Void) {
         self.model = model
@@ -27,6 +29,12 @@ struct HuggingFaceSetupFlow: View {
 
     var body: some View {
         content
+            .alert(GuidedSetupContent.skipConfirmTitle, isPresented: $confirmingSkip) {
+                Button(GuidedSetupContent.skipConfirmAction) { run { await model.skip() } }
+                Button("Go back", role: .cancel) {}
+            } message: {
+                Text(GuidedSetupContent.skipMessage)
+            }
             .task(id: isDownloading) { await pollWhileDownloading() }
             .onChange(of: phase) { newValue in
                 if case let .checklist(result) = newValue { lastResult = result }
@@ -37,8 +45,17 @@ struct HuggingFaceSetupFlow: View {
     @ViewBuilder
     private var content: some View {
         switch phase {
-        case .enteringToken:
-            tokenEntry
+        case let .step(step):
+            GuidedStepsView(
+                content: GuidedSetupContent(guide: model.guide),
+                step: step,
+                token: $token,
+                busy: busy,
+                onNext: { phase = model.next() },
+                onBack: { phase = model.back() },
+                onSubmit: submit,
+                onSkip: { confirmingSkip = true }
+            )
         case .checking:
             if let lastResult {
                 checklist(lastResult, checking: true)
@@ -53,23 +70,6 @@ struct HuggingFaceSetupFlow: View {
             failed(message)
         case .completed:
             ProgressView()
-        }
-    }
-
-    private var tokenEntry: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Paste your HuggingFace token to enable speaker diarization. The app checks your access to each required model before it downloads anything.")
-                .foregroundStyle(.secondary)
-            SecureField("HuggingFace token", text: $token)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { submit() }
-            HStack {
-                skipButton
-                Spacer()
-                Button("Continue") { submit() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(busy || trimmedToken.isEmpty)
-            }
         }
     }
 
@@ -131,9 +131,8 @@ struct HuggingFaceSetupFlow: View {
     }
 
     private var skipButton: some View {
-        Button("Skip diarization for now") { run { await model.skip() } }
+        Button(GuidedSetupContent.skipTitle) { confirmingSkip = true }
             .disabled(busy)
-            .help("Transcribe without separating speakers. You can set this up later in Settings.")
     }
 
     // MARK: Actions
