@@ -118,6 +118,12 @@ public final class APIClient {
         try await decode(from: send(method: "POST", path: "api/provisioning/models"))
     }
 
+    /// Check the stored token and each gated model; downloads nothing (plan C-1).
+    /// Throws `APIError.conflict("check_in_progress")` when a check is already running.
+    public func checkAccess() async throws -> AccessCheck {
+        try await decode(from: send(method: "POST", path: "api/provisioning/access-check"))
+    }
+
     // MARK: - Request plumbing
 
     private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {

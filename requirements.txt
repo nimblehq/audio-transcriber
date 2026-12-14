@@ -5,7 +5,8 @@ python-dotenv>=1.0.0
 whisperx @ git+https://github.com/m-bain/whisperX.git
 # Explicit (also a whisperx transitive dep): first-run provisioning downloads
 # the transcription/diarization models via huggingface_hub.snapshot_download.
-huggingface_hub>=0.24.0
+# 0.25+ for the auth-check endpoint used by the HuggingFace access check.
+huggingface_hub>=0.25.0
 # Accelerated Xet transfers for the HuggingFace repos above. Without it,
 # huggingface_hub logs "Xet Storage is enabled ... falling back to regular HTTP"
 # and downloads are markedly slower — the slow path behind first-run stalls.

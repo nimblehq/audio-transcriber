@@ -11,8 +11,8 @@ struct RootView: View {
             ServiceStartingView()
         case let .serviceFailed(message):
             ServiceErrorView(message: message) { appState.restart() }
-        case let .setup(controller, client):
-            SetupWizardView(controller: controller) { appState.finishSetup(client: client) }
+        case let .setup(model, client):
+            SetupWizardView(model: model) { appState.finishSetup(client: client) }
         case let .ready(client):
             MainView(client: client)
         }

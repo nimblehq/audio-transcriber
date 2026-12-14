@@ -131,3 +131,50 @@ def populated_meeting(meetings_dir: Path, sample_metadata: dict, sample_transcri
     shutil.copy(sample_audio, meeting_dir / sample_metadata["audio_filename"])
 
     return meeting_id
+
+
+class FakeHFClient:
+    """Scripted stand-in for ``hf_access._hf_client()`` (plan Test Strategy).
+
+    ``whoami_failure`` and ``repo_failures[repo_id]`` take a ``CallFailure`` (or
+    any exception) to raise; anything not scripted succeeds. ``calls`` records
+    every call in order, so tests can assert nothing else hit HuggingFace.
+    """
+
+    def __init__(self) -> None:
+        self.whoami_info: dict = {"name": "jdoe", "auth": {"accessToken": {"role": "read"}}}
+        self.whoami_failure: BaseException | None = None
+        self.repo_failures: dict[str, BaseException] = {}
+        self.calls: list[tuple] = []
+
+    def whoami(self, token: str) -> dict:
+        self.calls.append(("whoami", token))
+        if self.whoami_failure is not None:
+            raise self.whoami_failure
+        return self.whoami_info
+
+    def auth_check(self, repo_id: str, token: str) -> None:
+        self.calls.append(("auth_check", repo_id, token))
+        failure = self.repo_failures.get(repo_id)
+        if failure is not None:
+            raise failure
+
+
+@pytest.fixture
+def fake_hf(monkeypatch) -> FakeHFClient:
+    """Route every HuggingFace access-check call to a scripted fake."""
+    from backend.services import hf_access
+
+    client = FakeHFClient()
+    monkeypatch.setattr(hf_access, "_hf_client", lambda: client)
+    return client
+
+
+@pytest.fixture(autouse=True)
+def _reset_access_check():
+    """Forget the last HuggingFace access check between tests."""
+    from backend.services import provisioning
+
+    provisioning._last_check = None
+    yield
+    provisioning._last_check = None

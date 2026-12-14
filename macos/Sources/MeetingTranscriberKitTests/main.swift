@@ -20,6 +20,8 @@ runOverviewAggregationsTests()
 runFileLogTests()
 runDiagnosticsExporterTests()
 runSecretRedactionTests()
+runAccessChecklistPresentationTests()
+runHuggingFaceSetupModelTests()
 
 // (unnamed-speaker suite runs inside runSpeakerColorTests)
 TestRunner.shared.finish()

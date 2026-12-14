@@ -87,6 +87,8 @@ Out of scope:
 | BR-13 | If the token is empty or rejected, the app explains diarization requires a valid token and lets the user proceed with diarization disabled or re-enter it. | Presents the service's graceful-degradation behavior (service BR-10). |
 | BR-14 | The app shows setup only until provisioning is complete, using the service's provisioning-complete state. | Avoids re-prompting on later launches (service BR-11). |
 
+The token-entry part of BR-12 and BR-13 is detailed in [guided-huggingface-setup.md](guided-huggingface-setup.md).
+
 ### Window, Background & Quit Behavior
 
 | # | Rule | Rationale |

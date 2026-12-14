@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- macOS setup wizard: after you paste a HuggingFace token, a checklist shows whether the token works and whether you have access to each required diarization model, with a button to each missing model's page and "Check again". The diarization model download starts only when every line passes, so a missing model's conditions no longer surface as a raw "gated repo" error after a long download.
 - "What's new" panel that appears on first load after the running version changes, listing the changes between the version you last ran and the current one, grouped Added / Changed / Fixed. It is sourced from this changelog; a version label in the footer reopens it on demand.
 
 ### Fixed
