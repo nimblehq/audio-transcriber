@@ -33,6 +33,14 @@ if [ -f "${ROOT}/Resources/AppIcon.icns" ]; then
   cp "${ROOT}/Resources/AppIcon.icns" "${CONTENTS}/Resources/AppIcon.icns"
 fi
 
+# Annotated HuggingFace screenshots for the guided setup steps (#159). The
+# maintainer drops PNGs in Resources/HFSetup/ (see its README); a missing file
+# just hides that step's image (guided-huggingface-setup EC-7).
+if compgen -G "${ROOT}/Resources/HFSetup/*.png" > /dev/null; then
+  mkdir -p "${CONTENTS}/Resources/HFSetup"
+  cp "${ROOT}"/Resources/HFSetup/*.png "${CONTENTS}/Resources/HFSetup/"
+fi
+
 # STRICT mode (release builds): missing real service and any signing failure are
 # fatal, and the finished bundle is verified. Set STRICT=1 in release-macos.yml.
 STRICT="${STRICT:-0}"
