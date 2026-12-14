@@ -84,6 +84,8 @@ func runGuidedSetupContentTests() {
         let content = GuidedSetupContent(guide: nil)
         expect(content.step(.conditions).links.isEmpty, "no model buttons without data")
         expect(!content.step(.conditions).paragraphs.isEmpty, "text still shown")
+        expect(text(content.step(.conditions)).hasPrefix("Open each required model's page and"),
+               "conditions text reads without a model count")
         expect(content.step(.createToken).links.isEmpty, "no token link without data")
     }
 }

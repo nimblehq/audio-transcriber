@@ -111,12 +111,12 @@ public struct GuidedSetupContent {
 
     private var conditions: Step {
         let models = guide?.gatedModels ?? []
-        let count = models.isEmpty ? "each" : "each of these \(models.count)"
+        let target = models.isEmpty ? "each required model's page" : "each of these \(models.count) models"
         return Step(
             id: .conditions,
             title: "Accept each model's conditions",
             paragraphs: [
-                "Open \(count) models and fill in the short form at the top of the page. "
+                "Open \(target) and fill in the short form at the top of the page. "
                     + "It asks for your company or university and your website or use case. "
                     + "Then click Agree. Approval is instant.",
                 "Accepting shares your HuggingFace username and email with the model's authors.",
