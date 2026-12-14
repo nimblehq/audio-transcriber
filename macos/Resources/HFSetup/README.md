@@ -17,10 +17,16 @@ Annotated screenshots for the guided HuggingFace setup in the macOS wizard (#159
 
 1. Use a test HuggingFace account, or blur your username, email, avatar and any token value before saving. Never ship a real token.
 2. For the conditions shot, use a model whose conditions that account has not accepted yet, so the form shows.
-3. Capture only the relevant part of the browser window, not the whole screen. Leave out the address bar and tabs.
-4. Mark each control with a red rounded rectangle (2-3 px stroke). Add a small numbered badge when a shot marks more than one control, in the order the user clicks.
-5. Export as PNG, about 1040 px wide (2x of the 520 pt wizard column). Keep each file under 300 KB.
-6. Use light mode. The image sits on both light and dark wizard backgrounds, so keep the page's own background.
+3. Use a Retina display with the browser at 100% zoom. Capture with Cmd+Shift+4 and drag a region, so the file is 2x.
+4. Crop to the area the step is about, not the whole window. Leave out the address bar, tabs, the site header and side panels:
+   - `hf-account.png`: the sign-up card, from "Join Hugging Face" to "Already have an account? Log in".
+   - `hf-conditions.png`: the access box, from "You need to agree…" to the Agree button, plus your callout.
+   - `hf-token.png`: from "Create new Access Token" to the Create token button, plus your callouts.
+   - `hf-paste.png`: the "Save your Access Token" dialog, plus your callout.
+5. Keep each region between 400 and 760 points wide (800 to 1520 px). The wizard column is 520 points: wider regions shrink their text, and the app never enlarges a narrow one.
+6. Mark each control with a red rounded rectangle (2-3 px stroke). Add a short callout or a numbered badge when a shot marks more than one control.
+7. Export as PNG. Do not resize the file after capture. Keep each file under 400 KB.
+8. Use light mode. The image sits on both light and dark wizard backgrounds, so keep the page's own background.
 
 ## Check
 

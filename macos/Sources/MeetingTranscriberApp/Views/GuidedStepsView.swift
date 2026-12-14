@@ -85,6 +85,9 @@ struct GuidedStepsView: View {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
+                    // Screenshots are 2x: never draw one larger than its native
+                    // size, so a narrow crop stays sharp instead of upscaled.
+                    .frame(maxWidth: Self.pointWidth(of: image))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
                     .accessibilityLabel(step.screenshotCaption ?? step.title)
@@ -140,6 +143,12 @@ struct GuidedStepsView: View {
     private var skipButton: some View {
         Button(GuidedSetupContent.skipTitle, action: onSkip)
             .disabled(busy)
+    }
+
+    /// Native width in points of a 2x screenshot, from its pixel width.
+    static func pointWidth(of image: NSImage) -> CGFloat {
+        let pixels = image.representations.map(\.pixelsWide).max() ?? 0
+        return pixels > 0 ? CGFloat(pixels) / 2 : image.size.width
     }
 
     /// Annotated screenshot from `Contents/Resources/HFSetup/<name>.png`, copied
