@@ -226,12 +226,80 @@ func scenarioStderrTokenIsRedacted() {
     check(!supervisor.isRunning, "redact: child terminated")
 }
 
+// MARK: - Scenario 7: set up and fix diarization from Settings (story #161)
+
+/// Run `body` against a fresh stub started with `env` (see stub_service.py).
+func withStub(_ name: String, env: [String: String], _ body: (APIClient) async throws -> Void) async {
+    env.forEach { setenv($0.key, $0.value, 1) }
+    defer { env.keys.forEach { unsetenv($0) } }
+    let supervisor = ServiceSupervisor()
+    let nonce = UUID().uuidString
+    let script = "\(FileManager.default.currentDirectoryPath)/scripts/stub_service.py"
+    do {
+        let port = try supervisor.start(ServiceSupervisor.Launch(
+            executableURL: URL(fileURLWithPath: "/usr/bin/env"), arguments: ["python3", script], nonce: nonce
+        ), timeout: 20)
+        let baseURL = URL(string: "http://127.0.0.1:\(port)")!
+        check(await HealthClient.waitUntilReady(baseURL: baseURL, timeout: 15), "\(name): service ready")
+        try await body(APIClient(baseURL: baseURL))
+    } catch {
+        check(false, "\(name): threw \(error)")
+    }
+    let pid = supervisor.processIdentifier
+    supervisor.terminate(gracePeriod: 5)
+    ServiceDiscovery.removeIfOwned(at: ServiceDiscovery.serviceFileURL(), expectedPID: pid, expectedNonce: nonce)
+}
+
+func openSettings(_ client: APIClient) async throws -> SettingsTokenModel {
+    SettingsTokenModel(setup: HuggingFaceSetupModel(client: client, initial: try await client.provisioning()))
+}
+
+func scenarioSettingsSetup() async {
+    // EC-12: setup was skipped, then a token is added in Settings.
+    await withStub("settings-add", env: ["MT_STUB_PROVISIONED": "1"]) { client in
+        let settings = try await openSettings(client)
+        check(settings.phase == .idle(.off), "settings-add: off without a token")
+        settings.beginSetup()
+        var phase = await settings.setup.submit(token: "hf_good")
+        if case .downloading = phase {} else { check(false, "settings-add: expected a download, got \(phase)") }
+
+        // Close and reopen Settings mid-download: progress resumes, no new check.
+        let reopened = try await openSettings(client)
+        phase = await reopened.setup.open()
+        if case .downloading = phase {} else { check(false, "settings-add: expected progress, got \(phase)") }
+
+        let deadline = Date().addingTimeInterval(15)
+        while case .downloading = phase, Date() < deadline {
+            try await Task.sleep(nanoseconds: 200_000_000)
+            phase = await reopened.setup.refresh()
+        }
+        check(phase == .completed(diarizationAvailable: true), "settings-add: download completes (got \(phase))")
+        reopened.leaveSetup()
+        check(reopened.phase == .idle(.on), "settings-add: on")
+        check(await reopened.removeToken() == .idle(.off), "settings-add: token removed")
+        let stored = try await client.provisioning().diarizationAvailable
+        check(!stored, "settings-add: the service holds no token")
+    }
+
+    // EC-10: the stored token was revoked.
+    await withStub("settings-revoked", env: ["MT_STUB_PROVISIONED": "1", "MT_STUB_HF_TOKEN": "hf_invalid"]) { client in
+        let phase = await (try await openSettings(client)).setup.open()
+        if case let .checklist(result) = phase {
+            check(result.token.status == .missing, "settings-revoked: token line flagged")
+            check(result.models.allSatisfy { $0.status == .notChecked }, "settings-revoked: models not checked")
+        } else {
+            check(false, "settings-revoked: expected the checklist, got \(phase)")
+        }
+    }
+}
+
 await scenarioStubService()
 scenarioNoisyStdout()
 scenarioSigkillEscalation()
 scenarioNonceMismatch()
 scenarioPostHandshakeFloodDoesNotBlock()
 scenarioStderrTokenIsRedacted()
+await scenarioSettingsSetup()
 
 let summary = "\n\(passed) passed, \(failed) failed\n"
 FileHandle.standardOutput.write(Data(summary.utf8))
