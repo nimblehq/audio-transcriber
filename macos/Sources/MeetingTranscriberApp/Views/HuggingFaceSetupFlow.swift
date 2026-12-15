@@ -84,7 +84,7 @@ struct HuggingFaceSetupFlow: View {
     private func checklist(_ result: AccessCheck, checking: Bool) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             AccessChecklistView(
-                presentation: AccessChecklistPresentation(result: result),
+                presentation: AccessChecklistPresentation(result: result, guide: model.guide),
                 checking: checking,
                 onCheckAgain: checkAgain
             )
