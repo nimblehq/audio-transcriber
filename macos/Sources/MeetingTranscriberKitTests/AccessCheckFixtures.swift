@@ -13,7 +13,8 @@ enum AccessFixtures {
 
     /// An `AccessCheck` body. `statuses` gives one status per model, in order.
     static func check(outcome: String, token: String = "granted", account: String? = "jdoe",
-                      role: String? = "read", statuses: [String], detail: String? = nil) -> String {
+                      role: String? = "read", canRead: Bool? = nil,
+                      statuses: [String], detail: String? = nil) -> String {
         let lines = zip(models, statuses).map { model, status in
             """
             {"repo_id":"\(model.repo)","display_name":"\(model.name)",
@@ -22,13 +23,18 @@ enum AccessFixtures {
         }.joined(separator: ",")
         return """
         {"outcome":"\(outcome)",
-         "token":{"status":"\(token)","account":\(quoted(account)),"role":\(quoted(role)),"can_read_gated_repos":null},
+         "token":{"status":"\(token)","account":\(quoted(account)),"role":\(quoted(role)),
+                  "can_read_gated_repos":\(canRead.map(String.init) ?? "null")},
          "models":[\(lines)],"detail":\(quoted(detail)),"checked_at":"2026-12-11T09:00:00Z"}
         """
     }
 
     static let allGranted = check(outcome: "all_granted", statuses: ["granted", "granted", "granted"])
     static let twoOfThree = check(outcome: "action_needed", statuses: ["granted", "missing", "granted"])
+    static let allMissing = check(outcome: "action_needed", statuses: ["missing", "missing", "missing"])
+    static let onePending = check(outcome: "action_needed", statuses: ["granted", "granted", "pending"])
+    static let unreachable = check(outcome: "unreachable", token: "not_checked", account: nil, role: nil,
+                                   statuses: ["not_checked", "not_checked", "not_checked"])
     static let invalidToken = check(outcome: "invalid_token", token: "missing", account: nil, role: nil,
                                     statuses: ["not_checked", "not_checked", "not_checked"])
 
@@ -48,6 +54,8 @@ enum AccessFixtures {
          "access_check":\(accessCheck ?? "null"),"access_check_running":\(running)}
         """
     }
+
+    static let guide = decodeStatus(status()).hfSetup
 
     static func decodeCheck(_ json: String) -> AccessCheck {
         try! JSONCoding.makeDecoder().decode(AccessCheck.self, from: Data(json.utf8))

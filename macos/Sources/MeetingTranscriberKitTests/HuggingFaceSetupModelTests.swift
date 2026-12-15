@@ -217,4 +217,40 @@ func runHuggingFaceSetupModelTests() {
         }
         expectEqual(log.count("/access-check"), 0, "no access check when skipping")
     }
+
+    suite("Offline check keeps the token; Check again does not re-send it (#160 AC-4, EC-5)") {
+        let log = RequestLog()
+        MockURLProtocol.handler = { request, body in
+            log.add(request, body)
+            if request.url!.path.hasSuffix("/access-check") { return ok(AccessFixtures.unreachable) }
+            return ok(AccessFixtures.status())
+        }
+        runBlockingHF {
+            let model = makeModel()
+            let offline = HuggingFaceSetupPhase.checklist(AccessFixtures.decodeCheck(AccessFixtures.unreachable))
+            expectEqual(await model.submit(token: "hf_abc"), offline, "offline → checklist")
+            expectEqual(await model.checkAgain(), offline, "still offline → checklist")
+        }
+        expectEqual(log.count("/provisioning/token"), 1, "token stored once and never cleared")
+        expectEqual(log.count("/access-check"), 2, "checked twice")
+        expectEqual(log.count("/provisioning/models"), 0, "no download")
+    }
+
+    suite("A pending model does not block skipping (#160 AC-6, EC-8)") {
+        let log = RequestLog()
+        MockURLProtocol.handler = { request, body in
+            log.add(request, body)
+            let path = request.url!.path
+            if path.hasSuffix("/access-check") { return ok(AccessFixtures.onePending) }
+            if path.hasSuffix("/models") { return ok(AccessFixtures.status(state: "downloading", progress: 1)) }
+            return ok(AccessFixtures.status())
+        }
+        runBlockingHF {
+            let model = makeModel()
+            expectEqual(await model.submit(token: "hf_abc"),
+                        .checklist(AccessFixtures.decodeCheck(AccessFixtures.onePending)), "pending → checklist")
+            expectEqual(await model.skip(), .downloading(progress: 1), "skip starts the Whisper download")
+        }
+        expect(log.bodies.contains { $0.contains("\"hf_token\":\"\"") }, "skip clears the token")
+    }
 }

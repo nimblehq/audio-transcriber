@@ -3,8 +3,8 @@ import MeetingTranscriberKit
 
 /// The HuggingFace access checklist: one line for the token and one per gated
 /// model, each granted, missing or not checked (a pending gate shows as missing
-/// with its own icon and message, EC-8).
-/// Spec: docs/specs/guided-huggingface-setup.md (BR-9..BR-12, BR-14).
+/// with its own icon and message, EC-8), then the tips that match the result.
+/// Spec: docs/specs/guided-huggingface-setup.md (BR-9..BR-12, BR-14, BR-21).
 /// Plan: docs/plans/guided-huggingface-setup/plan.md (TD-5, TD-6). Copy comes
 /// from `AccessChecklistPresentation`; this view only lays it out.
 struct AccessChecklistView: View {
@@ -32,6 +32,9 @@ struct AccessChecklistView: View {
             }
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+            ForEach(presentation.tips) { tip in
+                tipRow(tip)
+            }
             HStack {
                 if checking {
                     ProgressView().controlSize(.small)
@@ -66,6 +69,26 @@ struct AccessChecklistView: View {
                 }
             }
         }
+    }
+
+    private func tipRow(_ tip: AccessChecklistPresentation.Tip) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: tip.emphasized ? "lightbulb.fill" : "lightbulb")
+                .foregroundStyle(tip.emphasized ? Color.orange : Color.secondary)
+                .accessibilityLabel("Tip")
+            VStack(alignment: .leading, spacing: 4) {
+                Text(tip.title).fontWeight(tip.emphasized ? .semibold : .medium)
+                Text(tip.message).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let url = tip.actionURL, let title = tip.actionTitle {
+                    Button(title) { openURL(url) }
+                        .controlSize(.small)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(tip.emphasized ? 12 : 0)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(tip.emphasized ? 0.12 : 0)))
     }
 
     private func icon(for status: LineStatus) -> String {
