@@ -5,7 +5,8 @@ import Foundation
 /// Plan: docs/plans/guided-huggingface-setup/plan.md (TD-6, State Transitions, C-3).
 ///
 /// The flow opens on the intro, then walks the guided steps (#159); the last
-/// step holds the token field. #161 adds the "entry with a stored token" path.
+/// step holds the token field. With a stored token it opens on the access check
+/// instead (#161).
 public enum HuggingFaceSetupPhase: Equatable {
     /// A guided step; `.pasteToken` holds the token field. Skip is always available.
     case step(GuidedStep)
@@ -20,28 +21,31 @@ public enum HuggingFaceSetupPhase: Equatable {
 
     /// Map a provisioning status to a phase. A download stopped for access
     /// reasons returns to the checklist, never to a raw error (BR-14, BR-19).
+    ///
+    /// A running or failed download comes before `provisioningCompleted`: the
+    /// service keeps that flag once Whisper is in place, so it stays true while
+    /// Settings adds the diarization models (EC-12).
     public static func from(_ status: ProvisioningStatus) -> HuggingFaceSetupPhase {
-        if status.provisioningCompleted {
-            return .completed(diarizationAvailable: status.diarizationAvailable)
-        }
         switch status.downloadState {
         case .downloading:
             return .downloading(progress: status.downloadProgress)
-        case .completed:
-            return .downloading(progress: 100)
+        case .completed, .idle:
+            if status.provisioningCompleted {
+                return .completed(diarizationAvailable: status.diarizationAvailable)
+            }
+            // Finished but not flagged yet: the next poll flips to `.completed`.
+            return status.downloadState == .completed ? .downloading(progress: 100) : .step(.intro)
         case .failed:
             if status.downloadFailure == .access, let check = status.accessCheck {
                 return .checklist(check)
             }
             return .failed(message: status.downloadError ?? HuggingFaceSetupModel.genericFailure)
-        case .idle:
-            return .step(.intro)
         }
     }
 }
 
 /// State machine for the HuggingFace setup flow, shared by the setup wizard and
-/// (from #161) Settings. All checks and the download gate run in the service
+/// Settings (BR-18). All checks and the download gate run in the service
 /// (plan TD-1, TD-4); this type only sequences the calls.
 public final class HuggingFaceSetupModel {
     static let genericFailure = "The model download failed. Check your connection and try again."
@@ -50,6 +54,12 @@ public final class HuggingFaceSetupModel {
     public private(set) var phase: HuggingFaceSetupPhase
     /// Gated models and token link for the guided steps (C-2, BR-3).
     public private(set) var guide: HFSetupGuide?
+    /// Last check result, kept on screen while a new check runs.
+    public private(set) var lastCheck: AccessCheck?
+    /// Whether the service holds a HuggingFace token.
+    public private(set) var tokenStored: Bool
+    /// `open()` still has to check the stored token.
+    private var entryCheckPending: Bool
     private let client: APIClient
     private let pollInterval: UInt64
     private let maxPolls: Int
@@ -63,10 +73,40 @@ public final class HuggingFaceSetupModel {
     public init(client: APIClient, initial: ProvisioningStatus,
                 pollInterval: UInt64 = 1_000_000_000, maxPolls: Int = 60) {
         self.client = client
-        self.phase = HuggingFaceSetupPhase.from(initial)
         self.guide = initial.hfSetup
+        self.lastCheck = initial.accessCheck
+        self.tokenStored = initial.diarizationAvailable
         self.pollInterval = pollInterval
         self.maxPolls = maxPolls
+        // Entry with a stored token goes straight to the check, so a user whose
+        // access broke sees only what is missing (BR-19, BR-20). A download that
+        // is already running keeps its progress.
+        entryCheckPending = initial.diarizationAvailable && initial.downloadState != .downloading
+        phase = entryCheckPending ? .checking : HuggingFaceSetupPhase.from(initial)
+    }
+
+    /// Run the entry check when a token is stored; otherwise do nothing. The
+    /// view calls it each time it appears, and the check runs once per entry.
+    @discardableResult
+    public func open() async -> HuggingFaceSetupPhase {
+        guard entryCheckPending else { return phase }
+        entryCheckPending = false
+        return await runCheck()
+    }
+
+    /// Enter the flow again on a guided step (Settings: "Set up", "Change token").
+    public func reopen(at step: GuidedStep) {
+        guard !isChecking else { return }
+        entryCheckPending = false
+        phase = .step(step)
+    }
+
+    /// Enter the flow again on the access check; `open()` then runs it. Ignored
+    /// without a stored token.
+    public func reopenForCheck() {
+        guard tokenStored, !isChecking else { return }
+        entryCheckPending = true
+        phase = .checking
     }
 
     /// Whether "Check again" would start a new check now.
@@ -97,7 +137,8 @@ public final class HuggingFaceSetupModel {
     public func submit(token: String) async -> HuggingFaceSetupPhase {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            _ = try await client.setToken(trimmed)
+            tokenStored = try await client.setToken(trimmed).diarizationAvailable
+            lastCheck = nil
         } catch {
             phase = .failed(message: Self.message(for: error))
             return phase
@@ -135,12 +176,25 @@ public final class HuggingFaceSetupModel {
     @discardableResult
     public func skip() async -> HuggingFaceSetupPhase {
         do {
-            _ = try await client.setToken("")
+            tokenStored = try await client.setToken("").diarizationAvailable
+            lastCheck = nil
         } catch {
             phase = .failed(message: Self.message(for: error))
             return phase
         }
         return await startDownload()
+    }
+
+    /// Clear the stored token without provisioning anything (Settings: "Remove
+    /// token"). False when the service could not be reached.
+    public func removeToken() async -> Bool {
+        do {
+            tokenStored = try await client.setToken("").diarizationAvailable
+            lastCheck = nil
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: - Private
@@ -194,6 +248,7 @@ public final class HuggingFaceSetupModel {
 
     /// BR-13: start the download only when every line is granted.
     private func handle(_ result: AccessCheck) async -> HuggingFaceSetupPhase {
+        lastCheck = result
         guard result.outcome == .allGranted else {
             phase = .checklist(result)
             return phase
@@ -221,6 +276,7 @@ public final class HuggingFaceSetupModel {
     private func apply(_ status: ProvisioningStatus) {
         phase = HuggingFaceSetupPhase.from(status)
         guide = status.hfSetup ?? guide
+        lastCheck = status.accessCheck ?? lastCheck
     }
 
     private static func message(for error: Error) -> String {

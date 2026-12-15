@@ -7,122 +7,149 @@ private func runBlockingS(_ operation: @escaping () async -> Void) {
     semaphore.wait()
 }
 
-private func stClient() -> APIClient {
-    APIClient(baseURL: URL(string: "http://127.0.0.1:9998")!, session: MockURLProtocol.makeSession())
+private func ok(_ json: String) -> MockURLProtocol.Stub { .init(status: 200, body: Data(json.utf8)) }
+
+/// Settings is only reachable once provisioning is complete, so every status here is.
+private func status(token: Bool, state: String = "completed", progress: Int = 100, error: String? = nil,
+                    failure: String? = nil, accessCheck: String? = nil) -> String {
+    AccessFixtures.status(state: state, progress: progress, error: error, failure: failure,
+                          accessCheck: accessCheck, completed: true, tokenStored: token)
 }
 
-private func stStatusJSON(completed: Bool = false, present: Bool = false, diar: Bool = false,
-                          state: String = "idle", progress: Int = 0, error: String? = nil) -> String {
-    let errorField = error.map { "\"\($0)\"" } ?? "null"
-    return """
-    {"provisioning_completed":\(completed),"models_present":\(present),"whisper_model":"large-v3",
-     "diarization_available":\(diar),"download_state":"\(state)","download_progress":\(progress),
-     "download_error":\(errorField)}
-    """
+private func settings(_ json: String) -> SettingsTokenModel {
+    let client = APIClient(baseURL: URL(string: "http://127.0.0.1:9998")!, session: MockURLProtocol.makeSession())
+    return SettingsTokenModel(setup: HuggingFaceSetupModel(client: client, initial: AccessFixtures.decodeStatus(json),
+                                                           pollInterval: 1_000_000, maxPolls: 50))
 }
 
-private func stDecode(_ json: String) -> ProvisioningStatus {
-    try! JSONCoding.makeDecoder().decode(ProvisioningStatus.self, from: Data(json.utf8))
-}
-
-private func model(initial: ProvisioningStatus) -> SettingsTokenModel {
-    SettingsTokenModel(controller: ProvisioningController(client: stClient(), initial: initial))
+/// Answer the access check with `check`; every other call reports a stored token.
+private func serve(check: String, afterDownload: String = status(token: true)) {
+    MockURLProtocol.handler = { request, _ in
+        let path = request.url!.path
+        if path.hasSuffix("/access-check") { return ok(check) }
+        if path.hasSuffix("/models") { return ok(status(token: true, state: "downloading", progress: 5)) }
+        return ok(afterDownload)
+    }
 }
 
 func runSettingsTokenModelTests() {
-    suite("SettingsPhase mapping from SetupPhase") {
-        expectEqual(SettingsTokenModel.settingsPhase(from: .completed(diarizationAvailable: true), editing: false),
-                    .idle(diarizationAvailable: true), "completed → idle keeps diarization flag")
-        expectEqual(SettingsTokenModel.settingsPhase(from: .downloading(progress: 42), editing: true),
-                    .working(progress: 42), "downloading → working carries progress")
-        expectEqual(SettingsTokenModel.settingsPhase(from: .failed(message: "boom"), editing: true),
-                    .failed(message: "boom"), "failed → failed surfaces the message")
-        expectEqual(SettingsTokenModel.settingsPhase(from: .enteringToken, editing: true),
-                    .editing, "enteringToken while editing → editing")
-        expectEqual(SettingsTokenModel.settingsPhase(from: .enteringToken, editing: false),
-                    .idle(diarizationAvailable: false), "enteringToken not editing → idle disabled")
+    suite("Settings without a token is idle and off; Set up opens the wizard's steps (#161 AC-1, BR-18)") {
+        let model = settings(status(token: false))
+        expectEqual(model.phase, .idle(.off), "idle, off")
+        model.beginSetup()
+        expectEqual(model.phase, .setup, "the flow is shown")
+        var walked = [model.setup.phase]
+        for _ in 1..<GuidedStep.allCases.count { walked.append(model.setup.next()) }
+        expectEqual(walked, GuidedStep.allCases.map { HuggingFaceSetupPhase.step($0) }, "same steps, same order")
+        model.leaveSetup()
+        expectEqual(model.phase, .idle(.off), "Cancel on a step → still off")
     }
 
-    suite("initial phase reflects completed provisioning") {
-        let m = model(initial: stDecode(stStatusJSON(completed: true, present: true, diar: true)))
-        expectEqual(m.phase, .idle(diarizationAvailable: true), "starts idle with current diarization state")
-        m.beginEditing()
-        expectEqual(m.phase, .editing, "beginEditing reveals the token field")
-    }
-
-    suite("save(non-empty) sets token, downloads, then completes on refresh") {
-        MockURLProtocol.handler = { request, _ in
-            if request.url!.path.hasSuffix("/provisioning/token") {
-                return .init(status: 200, body: Data(stStatusJSON(diar: true).utf8))
-            }
-            if request.url!.path.hasSuffix("/provisioning/models") {
-                return .init(status: 200, body: Data(stStatusJSON(state: "downloading", progress: 5).utf8))
-            }
-            // GET /provisioning (refresh) → completed with diarization enabled.
-            return .init(status: 200, body: Data(stStatusJSON(completed: true, present: true, diar: true).utf8))
-        }
+    suite("Skip, then add a token in Settings: check, download, on (#161 AC-2, EC-12)") {
+        serve(check: AccessFixtures.allGranted)
         runBlockingS {
-            let m = model(initial: stDecode(stStatusJSON(completed: true, present: true, diar: false)))
-            m.beginEditing()
-            let saved = await m.save(token: "hf_abc")
-            expectEqual(saved, .working(progress: 5), "save → working (download started)")
-            let refreshed = await m.refresh()
-            expectEqual(refreshed, .idle(diarizationAvailable: true), "refresh → idle, diarization enabled")
+            let model = settings(status(token: false))
+            model.beginSetup()
+            expectEqual(await model.setup.submit(token: "hf_abc"), .downloading(progress: 5),
+                        "the download shows although provisioning was already complete")
+            expectEqual(await model.setup.refresh(), .completed(diarizationAvailable: true), "download done")
+            model.leaveSetup()
+            expectEqual(model.phase, .idle(.on), "on")
         }
     }
 
-    suite("save(empty) clears the token and disables diarization") {
+    suite("Settings with a stored token opens on the access check (#161 AC-5)") {
+        serve(check: AccessFixtures.invalidToken)
+        runBlockingS {
+            let model = settings(status(token: true))
+            expectEqual(model.phase, .setup, "the flow is shown")
+            expectEqual(model.setup.phase, .checking, "checking at once")
+            expectEqual(await model.setup.open(), .checklist(AccessFixtures.decodeCheck(AccessFixtures.invalidToken)),
+                        "revoked token → checklist")
+            model.leaveSetup()
+            expectEqual(model.phase, .idle(.needsAttention), "Cancel → needs attention, not on")
+        }
+    }
+
+    suite("Settings never calls an offline check a problem with the setup") {
+        serve(check: AccessFixtures.unreachable)
+        runBlockingS {
+            let model = settings(status(token: true))
+            _ = await model.setup.open()
+            model.leaveSetup()
+            expectEqual(model.phase, .idle(.unverified), "offline → not verified")
+        }
+    }
+
+    suite("A failed model download leaves Settings in need of attention") {
+        serve(check: AccessFixtures.allGranted,
+              afterDownload: status(token: true, state: "failed", error: "disk full", failure: "other"))
+        runBlockingS {
+            let model = settings(status(token: true))
+            _ = await model.setup.open()
+            expectEqual(await model.setup.refresh(), .failed(message: "disk full"), "the failure is shown")
+            model.leaveSetup()
+            expectEqual(model.phase, .idle(.needsAttention), "not on: the models are not there")
+        }
+    }
+
+    suite("Change token opens the token step; Cancel sends nothing and keeps the status") {
+        serve(check: AccessFixtures.twoOfThree)
+        runBlockingS {
+            let model = settings(status(token: true))
+            _ = await model.setup.open()
+            model.leaveSetup()
+            MockURLProtocol.handler = { _, _ in
+                expect(false, "Cancel must not call the service")
+                return ok(status(token: true))
+            }
+            model.changeToken()
+            expectEqual(model.setup.phase, .step(.pasteToken), "token field")
+            expectEqual(model.setup.back(), .step(.createToken), "the other steps are one Back away")
+            model.leaveSetup()
+            expectEqual(model.phase, .idle(.needsAttention), "status unchanged")
+            expect(model.setup.tokenStored, "token kept")
+        }
+    }
+
+    suite("Check access runs the check again") {
+        serve(check: AccessFixtures.twoOfThree)
+        runBlockingS {
+            let model = settings(status(token: true))
+            _ = await model.setup.open()
+            model.leaveSetup()
+            model.checkAccess()
+            expectEqual(model.phase, .setup, "the flow is shown")
+            expectEqual(model.setup.phase, .checking, "checking")
+            serve(check: AccessFixtures.allGranted)
+            expectEqual(await model.setup.open(), .downloading(progress: 5), "fixed → download starts")
+        }
+    }
+
+    suite("Remove token clears it and downloads nothing") {
         MockURLProtocol.handler = { request, body in
-            if request.url!.path.hasSuffix("/provisioning/token") {
-                let sent = String(data: body, encoding: .utf8) ?? ""
-                expect(sent.contains("\"hf_token\":\"\""), "posts an EMPTY token to clear it")
-                return .init(status: 200, body: Data(stStatusJSON(diar: false).utf8))
-            }
-            // startModelDownload → completed Whisper-only.
-            return .init(status: 200, body: Data(stStatusJSON(completed: true, present: true, diar: false).utf8))
+            expect(request.url!.path.hasSuffix("/provisioning/token"), "only the token call")
+            expect(String(data: body, encoding: .utf8)!.contains("\"hf_token\":\"\""), "posts an empty token")
+            return ok(status(token: false))
         }
         runBlockingS {
-            let m = model(initial: stDecode(stStatusJSON(completed: true, present: true, diar: true)))
-            let saved = await m.save(token: "")
-            expectEqual(saved, .idle(diarizationAvailable: false), "cleared → idle, diarization disabled")
+            let model = settings(status(token: true))
+            expectEqual(await model.removeToken(), .idle(.off), "off")
+            expect(!model.setup.tokenStored, "no token stored")
+            model.beginSetup()
+            expectEqual(model.setup.phase, .step(.intro), "can be set up again")
         }
     }
 
-    suite("save(whitespace-only) is treated as a clear") {
-        MockURLProtocol.handler = { request, body in
-            if request.url!.path.hasSuffix("/provisioning/token") {
-                let sent = String(data: body, encoding: .utf8) ?? ""
-                expect(sent.contains("\"hf_token\":\"\""), "whitespace trims to an EMPTY token")
-                return .init(status: 200, body: Data(stStatusJSON(diar: false).utf8))
-            }
-            return .init(status: 200, body: Data(stStatusJSON(completed: true, present: true, diar: false).utf8))
-        }
-        runBlockingS {
-            let m = model(initial: stDecode(stStatusJSON(completed: true, present: true, diar: true)))
-            let saved = await m.save(token: "   ")
-            expectEqual(saved, .idle(diarizationAvailable: false), "whitespace-only save disables diarization")
-        }
-    }
-
-    suite("save failure surfaces a generic message, never a token claim") {
+    suite("A failed removal says so and keeps the token") {
         MockURLProtocol.handler = nil // forces a transport error
         runBlockingS {
-            let m = model(initial: stDecode(stStatusJSON(completed: true, present: true, diar: false)))
-            let saved = await m.save(token: "whatever")
-            if case let .failed(message) = saved {
-                expect(!message.lowercased().contains("token"), "message does not claim the token was rejected")
-                expect(!message.lowercased().contains("reject"), "message does not say rejected")
-            } else {
-                expect(false, "expected a failed phase, got \(saved)")
-            }
+            let model = settings(status(token: true))
+            let phase = await model.removeToken()
+            if case .failed = phase {} else { expect(false, "expected failed, got \(phase)") }
+            expect(model.setup.tokenStored, "token still stored")
+            model.dismissFailure()
+            expectEqual(model.phase, .idle(.unverified), "back to the status")
         }
-    }
-
-    suite("cancelEditing restores the known status") {
-        let m = model(initial: stDecode(stStatusJSON(completed: true, present: true, diar: true)))
-        m.beginEditing()
-        expectEqual(m.phase, .editing, "editing")
-        m.cancelEditing(diarizationAvailable: true)
-        expectEqual(m.phase, .idle(diarizationAvailable: true), "cancel returns to idle without saving")
     }
 }

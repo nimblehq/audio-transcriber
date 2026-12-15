@@ -14,7 +14,7 @@ struct SetupWizardView: View {
             VStack(spacing: 20) {
                 Text("Set up Meeting Transcriber")
                     .font(.title.weight(.semibold))
-                HuggingFaceSetupFlow(model: model, onComplete: onComplete)
+                HuggingFaceSetupFlow(model: model, exit: .skip, onComplete: onComplete)
             }
             .frame(maxWidth: 520)
             .frame(maxWidth: .infinity)

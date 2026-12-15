@@ -38,16 +38,19 @@ enum AccessFixtures {
     static let invalidToken = check(outcome: "invalid_token", token: "missing", account: nil, role: nil,
                                     statuses: ["not_checked", "not_checked", "not_checked"])
 
-    /// A `ProvisioningStatus` body with the C-2 fields.
+    static let onlyNewMissing = check(outcome: "action_needed", statuses: ["granted", "granted", "missing"])
+
+    /// A `ProvisioningStatus` body with the C-2 fields. `tokenStored` is what the
+    /// service reports as `diarization_available`.
     static func status(state: String = "idle", progress: Int = 0, error: String? = nil,
                        failure: String? = nil, accessCheck: String? = nil, running: Bool = false,
-                       completed: Bool = false) -> String {
+                       completed: Bool = false, tokenStored: Bool = false) -> String {
         let guide = models.map { model in
             #"{"repo_id":"\#(model.repo)","display_name":"\#(model.name)","page_url":"https://huggingface.co/\#(model.repo)"}"#
         }.joined(separator: ",")
         return """
         {"provisioning_completed":\(completed),"models_present":\(completed),"whisper_model":"large-v3",
-         "diarization_available":true,"download_state":"\(state)","download_progress":\(progress),
+         "diarization_available":\(tokenStored),"download_state":"\(state)","download_progress":\(progress),
          "download_error":\(quoted(error)),"download_failure":\(quoted(failure)),
          "hf_setup":{"token_create_url":"https://huggingface.co/settings/tokens/new?tokenType=read",
                      "gated_models":[\(guide)]},
