@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - macOS setup wizard: after you paste a HuggingFace token, a checklist shows whether the token works and whether you have access to each required diarization model, with a button to each missing model's page and "Check again". The diarization model download starts only when every line passes, so a missing model's conditions no longer surface as a raw "gated repo" error after a long download.
 - "What's new" panel that appears on first load after the running version changes, listing the changes between the version you last ran and the current one, grouped Added / Changed / Fixed. It is sourced from this changelog; a version label in the footer reopens it on demand.
 
+### Changed
+
+- README: the HuggingFace setup now has the same steps, order, model links and Read token link as the macOS app, plus fixes for common token problems. A new section covers downloading and opening the macOS app. The setup notes in `.env.example` and `transcriber.py` match.
+
 ### Fixed
 
 - Pre-download the gated `pyannote/speaker-diarization-community-1` model (the PLDA that pyannote-audio 4.x loads for every diarization) during first-run provisioning. Before, it downloaded at the diarization step; when the HuggingFace account had not accepted its conditions, diarization failed silently and every speaker showed as Unknown. A missing access grant now fails provisioning with the gated-repo message, and existing installs re-provision once to fetch it.

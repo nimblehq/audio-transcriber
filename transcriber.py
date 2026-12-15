@@ -65,11 +65,13 @@ Requirements:
     ffmpeg must be installed on your system (brew install ffmpeg / apt install ffmpeg)
 
 Setup:
-    1. Get a HuggingFace token from https://huggingface.co/settings/tokens
-    2. Accept the pyannote model terms:
-       - https://huggingface.co/pyannote/speaker-diarization-3.1
+    1. Create or sign in to a HuggingFace account: https://huggingface.co/join
+    2. With that account, accept each model's conditions:
        - https://huggingface.co/pyannote/segmentation-3.0
-    3. Set your token as an environment variable:
+       - https://huggingface.co/pyannote/speaker-diarization-3.1
+       - https://huggingface.co/pyannote/speaker-diarization-community-1
+    3. Create a Read token: https://huggingface.co/settings/tokens/new?tokenType=read
+    4. Set your token as an environment variable:
        export HF_TOKEN="your_token_here"
 
 Usage:
