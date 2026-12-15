@@ -44,6 +44,11 @@ public enum HuggingFaceSetupPhase: Equatable {
     }
 }
 
+/// The call behind a `failed` phase, so Retry repeats exactly that call.
+public enum SetupAction: Equatable {
+    case saveToken, skip, check, download
+}
+
 /// State machine for the HuggingFace setup flow, shared by the setup wizard and
 /// Settings (BR-18). All checks and the download gate run in the service
 /// (plan TD-1, TD-4); this type only sequences the calls.
@@ -58,6 +63,10 @@ public final class HuggingFaceSetupModel {
     public private(set) var lastCheck: AccessCheck?
     /// Whether the service holds a HuggingFace token.
     public private(set) var tokenStored: Bool
+    /// What failed, while the phase is `failed`.
+    public private(set) var failedAction: SetupAction = .download
+    /// A token the service has not stored yet, kept so Retry can send it again.
+    private var unsavedToken: String?
     /// `open()` still has to check the stored token.
     private var entryCheckPending: Bool
     private let client: APIClient
@@ -98,6 +107,7 @@ public final class HuggingFaceSetupModel {
     public func reopen(at step: GuidedStep) {
         guard !isChecking else { return }
         entryCheckPending = false
+        unsavedToken = nil
         phase = .step(step)
     }
 
@@ -138,10 +148,11 @@ public final class HuggingFaceSetupModel {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             tokenStored = try await client.setToken(trimmed).diarizationAvailable
+            unsavedToken = nil
             lastCheck = nil
         } catch {
-            phase = .failed(message: Self.message(for: error))
-            return phase
+            unsavedToken = trimmed
+            return fail(.saveToken, Self.message(for: error))
         }
         return await runCheck()
     }
@@ -160,16 +171,21 @@ public final class HuggingFaceSetupModel {
         do {
             apply(try await client.provisioning())
         } catch {
-            phase = .failed(message: Self.message(for: error))
+            return fail(.download, Self.message(for: error))
         }
         return phase
     }
 
-    /// Retry the download without changing the token. The service re-checks
-    /// access first (TD-4).
+    /// Repeat the call that failed. For a download, the service re-checks access
+    /// first (TD-4).
     @discardableResult
     public func retry() async -> HuggingFaceSetupPhase {
-        await startDownload()
+        switch failedAction {
+        case .saveToken: return await submit(token: unsavedToken ?? "")
+        case .skip: return await skip()
+        case .check: return await runCheck()
+        case .download: return await startDownload()
+        }
     }
 
     /// Skip diarization: clear the token and provision Whisper only (BR-17).
@@ -179,8 +195,7 @@ public final class HuggingFaceSetupModel {
             tokenStored = try await client.setToken("").diarizationAvailable
             lastCheck = nil
         } catch {
-            phase = .failed(message: Self.message(for: error))
-            return phase
+            return fail(.skip, Self.message(for: error))
         }
         return await startDownload()
     }
@@ -222,13 +237,11 @@ public final class HuggingFaceSetupModel {
             result = try await client.checkAccess()
         } catch APIError.conflict {
             guard let other = await waitForRunningCheck() else {
-                phase = .failed(message: Self.checkLostFailure)
-                return phase
+                return fail(.check, Self.checkLostFailure)
             }
             result = other
         } catch {
-            phase = .failed(message: Self.message(for: error))
-            return phase
+            return fail(.check, Self.message(for: error))
         }
         return await handle(result)
     }
@@ -268,13 +281,21 @@ public final class HuggingFaceSetupModel {
                 apply(status)
             }
         } catch {
-            phase = .failed(message: Self.message(for: error))
+            return fail(.download, Self.message(for: error))
         }
+        return phase
+    }
+
+    private func fail(_ action: SetupAction, _ message: String) -> HuggingFaceSetupPhase {
+        failedAction = action
+        phase = .failed(message: message)
         return phase
     }
 
     private func apply(_ status: ProvisioningStatus) {
         phase = HuggingFaceSetupPhase.from(status)
+        // A failure the service reports is always the download's.
+        failedAction = .download
         guide = status.hfSetup ?? guide
         lastCheck = status.accessCheck ?? lastCheck
     }

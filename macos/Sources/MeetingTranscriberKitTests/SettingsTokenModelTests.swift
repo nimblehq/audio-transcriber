@@ -93,6 +93,44 @@ func runSettingsTokenModelTests() {
         }
     }
 
+    suite("Retry after a failed save sends the same token again") {
+        var saves: [String] = []
+        let log = NSLock()
+        MockURLProtocol.handler = { request, body in
+            let path = request.url!.path
+            if path.hasSuffix("/provisioning/token") {
+                let attempt = log.withLock { saves.append(String(data: body, encoding: .utf8)!); return saves.count }
+                return attempt == 1 ? .init(status: 500, body: Data("{}".utf8)) : ok(status(token: true))
+            }
+            return ok(path.hasSuffix("/access-check")
+                ? AccessFixtures.allGranted : status(token: true, state: "downloading", progress: 5))
+        }
+        runBlockingS {
+            let model = settings(status(token: false))
+            model.beginSetup()
+            let failed = await model.setup.submit(token: "hf_new")
+            if case .failed = failed {} else { expect(false, "expected failed, got \(failed)") }
+            expectEqual(model.setup.failedAction, .saveToken, "the save failed")
+            expectEqual(await model.setup.retry(), .downloading(progress: 5), "saved, checked, downloading")
+        }
+        expectEqual(saves.count, 2, "saved again")
+        expect(saves.allSatisfy { $0.contains("\"hf_token\":\"hf_new\"") }, "with the same token")
+    }
+
+    suite("A check that could not run is not a problem with the setup") {
+        MockURLProtocol.handler = { _, _ in .init(status: 500, body: Data("{}".utf8)) }
+        runBlockingS {
+            let model = settings(status(token: true))
+            _ = await model.setup.open()
+            expectEqual(model.setup.failedAction, .check, "the check failed")
+            model.leaveSetup()
+            expectEqual(model.phase, .idle(.unverified), "not verified")
+            serve(check: AccessFixtures.twoOfThree)
+            expectEqual(await model.setup.retry(), .checklist(AccessFixtures.decodeCheck(AccessFixtures.twoOfThree)),
+                        "Retry runs the check, not the download")
+        }
+    }
+
     suite("Change token opens the token step; Cancel sends nothing and keeps the status") {
         serve(check: AccessFixtures.twoOfThree)
         runBlockingS {

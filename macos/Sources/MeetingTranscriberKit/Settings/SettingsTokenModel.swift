@@ -94,9 +94,18 @@ public final class SettingsTokenModel {
         case let .completed(diarizationAvailable):
             return diarizationAvailable ? .on : .off
         case .failed:
-            return setup.tokenStored ? .needsAttention : .off
+            return setup.tokenStored ? statusAfterFailure() : .off
         case .checking, .downloading:
             return setup.tokenStored ? .unverified : .off
+        }
+    }
+
+    private func statusAfterFailure() -> DiarizationStatus {
+        switch setup.failedAction {
+        case .download: return .needsAttention
+        case .check: return .unverified
+        // The stored token did not change, so its last check still counts.
+        case .saveToken, .skip: return setup.lastCheck.map { Self.status(for: $0.outcome) } ?? status
         }
     }
 
