@@ -2,10 +2,10 @@ import SwiftUI
 import MeetingTranscriberKit
 
 /// The app's Settings window (⌘,), reachable any time after first-run (#104).
-/// Lets the user view whether speaker diarization is enabled and set, change, or
-/// remove the HuggingFace token. All token/model-download logic is delegated to
-/// `SettingsTokenModel` (which composes the setup wizard's `ProvisioningController`),
-/// so this view stays presentation-only.
+/// Lets the user see whether speaker identification works, and set it up, fix it
+/// or turn it off with the same steps and checklist as the setup wizard (#161).
+/// Spec: docs/specs/guided-huggingface-setup.md (BR-18..BR-20).
+/// Plan: docs/plans/guided-huggingface-setup/plan.md (TD-6, TD-8).
 struct SettingsView: View {
     @ObservedObject var appState: AppState
 
@@ -20,7 +20,7 @@ struct SettingsView: View {
                 notReady
             }
         }
-        .frame(width: 460)
+        .frame(width: 540)
         .padding(24)
     }
 
@@ -35,7 +35,7 @@ struct SettingsView: View {
 }
 
 /// Settings presented as a sheet from an in-app control (the sidebar gear), as
-/// opposed to the standard ⌘, `Settings` scene. Reuses the same token form; the
+/// opposed to the standard ⌘, `Settings` scene. Reuses the same form; the
 /// caller only reaches this once the service is ready, so the client is passed
 /// directly. Chrome adds a title and a Done button.
 struct SettingsSheet: View {
@@ -47,51 +47,63 @@ struct SettingsSheet: View {
             HStack {
                 Text("Settings").font(.title2.weight(.semibold))
                 Spacer()
-                Button("Done", action: onDone).keyboardShortcut(.defaultAction)
+                // Esc, not Return: Return belongs to the flow's Next and Continue.
+                Button("Done", action: onDone).keyboardShortcut(.cancelAction)
             }
             Divider()
             TokenSettingsForm(client: client)
         }
-        .frame(width: 460)
+        .frame(width: 540)
         .padding(24)
     }
 }
 
-/// The token form, active once the service is ready. Mirrors `SetupWizardView`'s
-/// `@State` + async-model + poll-while-downloading pattern.
+/// Speaker identification settings, active once the service is ready: the current
+/// status, or the same setup flow as the wizard (BR-18). State lives in
+/// `SettingsTokenModel` and `HuggingFaceSetupModel`; this view only lays it out.
 private struct TokenSettingsForm: View {
     let client: APIClient
 
     @State private var model: SettingsTokenModel?
     @State private var phase: SettingsPhase?
-    @State private var token = ""
     @State private var busy = false
-    @State private var lastDiarization = false
     @State private var loadError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Speaker Diarization").font(.title3.weight(.semibold))
+            Text("Speaker identification").font(.title3.weight(.semibold))
             content
         }
         .task { await load() }
-        .task(id: isWorking) { await pollWhileWorking() }
     }
 
     @ViewBuilder
     private var content: some View {
         if let loadError {
-            failed(loadError, retryTitle: "Retry") { Task { await load() } }
-        } else if let phase {
+            failed(loadError) {
+                Button("Retry") { Task { await load() } }.keyboardShortcut(.defaultAction)
+            }
+        } else if let model, let phase {
             switch phase {
-            case let .idle(diarizationAvailable):
-                idle(diarizationAvailable: diarizationAvailable)
-            case .editing:
-                editing
-            case let .working(progress):
-                working(progress)
+            case let .idle(status):
+                idle(status, model: model)
+            case .setup:
+                // The steps hold tall screenshots, so the flow scrolls.
+                ScrollView {
+                    HuggingFaceSetupFlow(
+                        model: model.setup,
+                        exit: .cancel { update { $0.leaveSetup() } },
+                        onComplete: { update { $0.leaveSetup() } }
+                    )
+                    .id(ObjectIdentifier(model))
+                    .padding(.trailing, 12)
+                }
+                .frame(height: 440)
             case let .failed(message):
-                failed(message, retryTitle: "Try again") { save(token: token) }
+                failed(message) {
+                    Button("Back") { update { $0.dismissFailure() } }.disabled(busy)
+                    Button("Try again", action: remove).keyboardShortcut(.defaultAction).disabled(busy)
+                }
             }
         } else {
             HStack(spacing: 8) {
@@ -101,124 +113,94 @@ private struct TokenSettingsForm: View {
         }
     }
 
-    private func idle(diarizationAvailable: Bool) -> some View {
+    private func idle(_ status: DiarizationStatus, model: SettingsTokenModel) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(diarizationAvailable ? "Diarization is enabled" : "Diarization is disabled",
-                  systemImage: diarizationAvailable ? "checkmark.circle.fill" : "person.crop.circle.badge.xmark")
-                .foregroundStyle(diarizationAvailable ? Color.green : Color.secondary)
-                .font(.headline)
-            Text(diarizationAvailable
-                 ? "Your HuggingFace token is set. New meetings are transcribed with separate speakers."
-                 : "Add a HuggingFace token to separate speakers in your transcripts. Without one, meetings are transcribed as a single speaker.")
+            statusLabel(status).font(.headline)
+            Text(statusMessage(status))
                 .foregroundStyle(.secondary).font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button(diarizationAvailable ? "Change token…" : "Add token…") { beginEditing() }
-                    .disabled(busy)
-                if diarizationAvailable {
-                    Button("Remove token", role: .destructive) { save(token: "") }
-                        .disabled(busy)
+                if status == .off {
+                    Button(GuidedSetupContent.startTitle) { update { $0.beginSetup() } }
+                } else {
+                    Button("Check access") { update { $0.checkAccess() } }
+                    Button("Change token…") { update { $0.changeToken() } }
+                    Button("Remove token", role: .destructive, action: remove)
                 }
             }
+            .disabled(busy)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func statusLabel(_ status: DiarizationStatus) -> some View {
+        switch status {
+        case .on:
+            Label("On", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        case .off:
+            Label("Off", systemImage: "person.crop.circle.badge.xmark").foregroundStyle(.secondary)
+        case .needsAttention:
+            Label("Setup is not finished", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        case .unverified:
+            Label("Access not checked", systemImage: "questionmark.circle").foregroundStyle(.secondary)
         }
     }
 
-    private var editing: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Enter your HuggingFace token to enable speaker diarization. Leave it blank and save to disable diarization.")
-                .foregroundStyle(.secondary).font(.callout)
-            SecureField("HuggingFace token", text: $token)
-                .textFieldStyle(.roundedBorder)
-            HStack {
-                Button("Cancel") { cancelEditing() }.disabled(busy)
-                Spacer()
-                Button("Save") { save(token: token) }
-                    .keyboardShortcut(.defaultAction).disabled(busy)
-            }
+    private func statusMessage(_ status: DiarizationStatus) -> String {
+        switch status {
+        case .on:
+            return "Your HuggingFace token works and you have access to every required model. "
+                + "New meetings show who said what."
+        case .off:
+            return GuidedSetupContent.offMessage
+        case .needsAttention:
+            return "Your HuggingFace token is saved, but something is still missing. "
+                + "Select Check access to see what to fix."
+        case .unverified:
+            return "Your HuggingFace token is saved, but the app could not check your access. "
+                + "Select Check access to try again."
         }
     }
 
-    private func working(_ progress: Int) -> some View {
+    private func failed<Actions: View>(_ message: String, @ViewBuilder actions: () -> Actions) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Setting up diarization…").font(.headline)
-            ProgressView(value: Double(progress), total: 100)
-            Text("\(progress)%").foregroundStyle(.secondary).monospacedDigit()
-            Text("Downloading the speaker models. This one-time download can take a while.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    private func failed(_ message: String, retryTitle: String, retry: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Couldn’t set up diarization", systemImage: "exclamationmark.triangle.fill")
+            Label("Something went wrong", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange).font(.headline)
             Text(message).foregroundStyle(.secondary).font(.callout)
             HStack {
-                Button("Back") { cancelEditing() }.disabled(busy)
                 Spacer()
-                Button(retryTitle, action: retry)
-                    .keyboardShortcut(.defaultAction).disabled(busy)
+                actions()
             }
         }
     }
 
     // MARK: Actions
 
-    private var isWorking: Bool {
-        if case .working = phase { return true }
-        return false
-    }
-
     private func load() async {
         loadError = nil
         do {
             let status = try await client.provisioning()
-            let created = SettingsTokenModel(controller: ProvisioningController(client: client, initial: status))
+            let created = SettingsTokenModel(setup: HuggingFaceSetupModel(client: client, initial: status))
             model = created
             phase = created.phase
-            syncDiarization()
         } catch {
             loadError = (error as? APIError)?.userMessage ?? "Could not load settings."
         }
     }
 
-    private func beginEditing() {
-        token = ""
-        model?.beginEditing()
-        phase = model?.phase
-    }
-
-    private func cancelEditing() {
-        model?.cancelEditing(diarizationAvailable: lastDiarization)
-        phase = model?.phase
-        token = ""
-    }
-
-    private func save(token value: String) {
+    private func update(_ change: (SettingsTokenModel) -> Void) {
         guard let model else { return }
+        change(model)
+        phase = model.phase
+    }
+
+    private func remove() {
+        guard let model, !busy else { return }
         busy = true
         Task {
-            phase = await model.save(token: value)
-            syncDiarization()
+            phase = await model.removeToken()
             busy = false
-        }
-    }
-
-    /// While a download is in progress, poll provisioning until it settles.
-    private func pollWhileWorking() async {
-        guard let model else { return }
-        while isWorking && !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            phase = await model.refresh()
-            syncDiarization()
-        }
-    }
-
-    /// Remember the latest known diarization state (for Cancel) and clear the field
-    /// once we return to a resting `.idle` state.
-    private func syncDiarization() {
-        if case let .idle(diarizationAvailable) = phase {
-            lastDiarization = diarizationAvailable
-            token = ""
         }
     }
 }

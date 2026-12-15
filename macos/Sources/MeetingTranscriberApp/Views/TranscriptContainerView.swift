@@ -11,6 +11,9 @@ struct TranscriptContainerView: View {
     @State private var tab: Tab = .transcript
     @State private var editingMeta = false
     @State private var editingSpeakers = false
+    @State private var showingSettings = false
+    /// Whether a HuggingFace token is stored; only then can access be checked.
+    @State private var tokenStored = false
 
     enum Tab: String, CaseIterable { case transcript = "Transcript", overview = "Overview", plainText = "Plain Text", analysis = "Analysis" }
 
@@ -26,7 +29,12 @@ struct TranscriptContainerView: View {
         VStack(spacing: 0) {
             header
             if let reason = detail.metadata.diarizationError {
-                DiarizationFailedNotice(reason: reason) { Task { await store.retry() } }
+                DiarizationFailedNotice(
+                    reason: reason,
+                    onCheckAccess: tokenStored ? { showingSettings = true } : nil,
+                    onRerun: { Task { await store.retry() } }
+                )
+                .task { await refreshTokenStored() }
             }
             AudioBar(audio: audio)
             Divider()
@@ -40,6 +48,10 @@ struct TranscriptContainerView: View {
             content
         }
         .navigationTitle(detail.metadata.title)
+        // Settings opens on the access check when a token is stored (EC-10).
+        .sheet(isPresented: $showingSettings, onDismiss: { Task { await refreshTokenStored() } }) {
+            SettingsSheet(client: store.client) { showingSettings = false }
+        }
         .sheet(isPresented: $editingMeta) {
             MeetingEditView(client: store.client, metadata: detail.metadata) {
                 Task { await store.reloadDetail() }
@@ -50,6 +62,10 @@ struct TranscriptContainerView: View {
                 Task { await store.reloadDetail() }
             }
         }
+    }
+
+    private func refreshTokenStored() async {
+        tokenStored = (try? await store.client.provisioning().diarizationAvailable) ?? false
     }
 
     private var header: some View {
@@ -206,9 +222,13 @@ private struct WaveformScrubber: View {
 }
 
 /// Shown on a ready meeting whose diarization failed (every speaker is
-/// UNKNOWN), with the reason and a re-run action (#150).
+/// UNKNOWN), with the reason and a re-run action (#150). With a stored token it
+/// also offers the HuggingFace access check, in case the token was revoked or a
+/// model's conditions are missing (#161, guided-huggingface-setup plan TD-8).
 struct DiarizationFailedNotice: View {
     let reason: String
+    /// Nil when no token is stored: there is no access to check.
+    let onCheckAccess: (() -> Void)?
     let onRerun: () -> Void
 
     var body: some View {
@@ -220,7 +240,12 @@ struct DiarizationFailedNotice: View {
                 Text(reason).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
             Spacer()
-            Button("Transcribe Again", action: onRerun)
+            VStack(alignment: .trailing, spacing: 6) {
+                Button("Transcribe Again", action: onRerun)
+                if let onCheckAccess {
+                    Button("Check HuggingFace access", action: onCheckAccess)
+                }
+            }
         }
         .padding(10)
         .background(.orange.opacity(0.1))

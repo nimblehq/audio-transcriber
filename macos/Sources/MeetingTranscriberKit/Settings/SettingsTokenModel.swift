@@ -1,76 +1,120 @@
 import Foundation
 
-/// State for the Settings screen where a user views and changes the HuggingFace
-/// token after first-run setup (#104).
-///
-/// It composes `ProvisioningController` so the token/model-download contract lives
-/// in exactly one place: saving delegates to `submit(token:)` (setToken +
-/// startModelDownload) and clearing to `submit("")` (Whisper-only re-provision).
-/// The backend never validates the token, so — like the setup wizard — this model
-/// never claims a token was "rejected"; a bad token only surfaces later as a
-/// generic model-download failure.
+/// What Settings knows about speaker identification while the setup flow is closed.
+public enum DiarizationStatus: Equatable {
+    /// No token stored.
+    case off
+    /// Token and every model granted, and the models are downloaded.
+    case on
+    /// A token is stored, but a line is missing or the download failed.
+    case needsAttention
+    /// A token is stored, but the last check could not finish (offline, rate limit).
+    case unverified
+}
+
 public enum SettingsPhase: Equatable {
-    /// Not editing: show current diarization status and a "Change token" action.
-    case idle(diarizationAvailable: Bool)
-    /// The token field is visible for entry.
-    case editing
-    /// A model download is in progress after a save; poll `refresh()` until done.
-    case working(progress: Int)
-    /// Generic save/download failure; the field can be retried.
+    /// Show the status with its actions.
+    case idle(DiarizationStatus)
+    /// Show the shared setup flow, driven by `SettingsTokenModel.setup`.
+    case setup
+    /// Removing the token failed; the token is still stored.
     case failed(message: String)
 }
 
+/// State for the Settings screen where a user sets up, fixes or removes speaker
+/// identification after first-run setup (#104, #161).
+///
+/// It owns only the idle and remove-token states. The steps, the access check and
+/// the download belong to `HuggingFaceSetupModel`, the same one the setup wizard
+/// uses.
+/// Spec: docs/specs/guided-huggingface-setup.md (BR-18..BR-20, EC-10, EC-12).
+/// Plan: docs/plans/guided-huggingface-setup/plan.md (TD-6, State Transitions).
 public final class SettingsTokenModel {
     public private(set) var phase: SettingsPhase
-    private let controller: ProvisioningController
+    public let setup: HuggingFaceSetupModel
+    private var status: DiarizationStatus
 
-    public init(controller: ProvisioningController) {
-        self.controller = controller
-        self.phase = Self.settingsPhase(from: controller.phase, editing: false)
+    /// With a stored token, opens on the access check; without one, idle.
+    public init(setup: HuggingFaceSetupModel) {
+        self.setup = setup
+        status = setup.tokenStored ? .unverified : .off
+        phase = setup.tokenStored ? .setup : .idle(.off)
     }
 
-    /// Map the wizard's `SetupPhase` onto the settings phase. A completed download
-    /// returns to `.idle`; an in-progress one is `.working`; a failure is `.failed`.
-    /// The backend's `enteringToken` (idle) state only appears before any save — it
-    /// stays `.editing` while the user is typing, otherwise `.idle` (no token yet).
-    public static func settingsPhase(from setup: SetupPhase, editing: Bool) -> SettingsPhase {
-        switch setup {
+    /// Walk the guided steps from the start.
+    public func beginSetup() {
+        setup.reopen(at: .intro)
+        phase = .setup
+    }
+
+    /// Go straight to the token field; the other steps stay reachable with Back.
+    public func changeToken() {
+        setup.reopen(at: .pasteToken)
+        phase = .setup
+    }
+
+    /// Check the stored token and each model again.
+    public func checkAccess() {
+        setup.reopenForCheck()
+        phase = .setup
+    }
+
+    /// Leave the flow, after it completed or on Cancel. Never changes the token.
+    public func leaveSetup() {
+        status = statusAfterSetup()
+        phase = .idle(status)
+    }
+
+    /// Clear the token. Only diarization needs one, so nothing has to download.
+    @discardableResult
+    public func removeToken() async -> SettingsPhase {
+        if await setup.removeToken() {
+            status = .off
+            phase = .idle(.off)
+        } else {
+            phase = .failed(message: "Could not remove the token. Try again.")
+        }
+        return phase
+    }
+
+    /// Back to the status after a failed removal.
+    public func dismissFailure() {
+        phase = .idle(status)
+    }
+
+    // MARK: - Private
+
+    private func statusAfterSetup() -> DiarizationStatus {
+        switch setup.phase {
+        case .step:
+            // The steps change nothing until a token is submitted.
+            return status
+        case let .checklist(result):
+            return Self.status(for: result.outcome)
         case let .completed(diarizationAvailable):
-            return .idle(diarizationAvailable: diarizationAvailable)
-        case let .downloading(progress):
-            return .working(progress: progress)
-        case let .failed(message):
-            return .failed(message: message)
-        case .enteringToken:
-            return editing ? .editing : .idle(diarizationAvailable: false)
+            return diarizationAvailable ? .on : .off
+        case .failed:
+            return setup.tokenStored ? statusAfterFailure() : .off
+        case .checking, .downloading:
+            return setup.tokenStored ? .unverified : .off
         }
     }
 
-    /// Reveal the token field so the user can enter or replace the token.
-    public func beginEditing() {
-        phase = .editing
+    private func statusAfterFailure() -> DiarizationStatus {
+        switch setup.failedAction {
+        case .download: return .needsAttention
+        case .check: return .unverified
+        // The stored token did not change, so its last check still counts.
+        case .saveToken, .skip: return setup.lastCheck.map { Self.status(for: $0.outcome) } ?? status
+        }
     }
 
-    /// Leave the token field without saving, restoring the known status.
-    public func cancelEditing(diarizationAvailable: Bool) {
-        phase = .idle(diarizationAvailable: diarizationAvailable)
-    }
-
-    /// Store the token (trimmed by the controller; empty clears it) and start the
-    /// model download. On success the phase is `.working` — poll `refresh()` until
-    /// it settles to `.idle`; on error it is `.failed` with a generic message.
-    @discardableResult
-    public func save(token: String) async -> SettingsPhase {
-        let setup = await controller.submit(token: token)
-        phase = Self.settingsPhase(from: setup, editing: true)
-        return phase
-    }
-
-    /// Poll provisioning once while a download is in progress (`.working`).
-    @discardableResult
-    public func refresh() async -> SettingsPhase {
-        let setup = await controller.refresh()
-        phase = Self.settingsPhase(from: setup, editing: true)
-        return phase
+    private static func status(for outcome: AccessOutcome) -> DiarizationStatus {
+        switch outcome {
+        case .allGranted: return .on
+        case .actionNeeded, .invalidToken: return .needsAttention
+        case .unreachable, .rateLimited, .error: return .unverified
+        case .noToken: return .off
+        }
     }
 }

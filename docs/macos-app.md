@@ -96,11 +96,22 @@ with fixture contract tests), or `excluded` (product sign-off).
 
 ## First-run setup
 
-The setup wizard collects an optional HuggingFace token and shows model-download
-progress. The backend does **not** validate the token, so the UI never claims
-"token rejected": a failed download shows the service's own message plus **Retry**
-and **Continue without diarization** (which clears the token and re-provisions
-Whisper-only). Setup shows only until provisioning completes (BR-14).
+The setup wizard walks through the HuggingFace steps, then the service checks the
+token and the access to each gated model before it downloads anything. A gap shows
+the checklist with only the failing lines flagged, never a raw error. **Skip for
+now** clears the token and provisions Whisper only. The wizard shows only until
+provisioning completes (BR-14).
+
+**Settings** (⌘, or the sidebar gear) hosts the same steps and checklist. With a
+stored token it opens on the check; once every line passes, it starts the model
+download, which skips files already on disk. **Cancel** keeps the token; **Remove
+token** clears it. A meeting whose speaker detection failed offers **Check
+HuggingFace access**, which opens the same screen. See
+[guided-huggingface-setup.md](specs/guided-huggingface-setup.md).
+
+To simulate an existing user against the stub service, set `MT_STUB_HF_TOKEN`,
+`MT_STUB_PROVISIONED=1` or `MT_STUB_DIARIZATION_ERROR`; see
+`macos/scripts/stub_service.py` for the scripted tokens.
 
 ## Gatekeeper: one-time bypass (self-signed build, BR-23, EC-1)
 
@@ -243,8 +254,10 @@ published version). Re-run the failed job (preserves the version), or re-invoke
 ## Manual acceptance checklist
 
 - [ ] First launch: Settings → Privacy & Security → Open Anyway past Gatekeeper (EC-1).
-- [ ] Setup wizard: enter a token → models download → main UI; and: skip / bad
-      token → generic failure → Continue without diarization completes (BR-13).
+- [ ] Setup wizard: enter a token → checklist passes → models download → main UI;
+      and: bad token → checklist flags the token line → Skip for now completes.
+- [ ] Settings after a skip: guided steps → token → checklist passes → download →
+      On. Cancel keeps a stored token; Remove token turns it off.
 - [ ] Upload a recording → progress → transcript appears automatically (BR-9).
 - [ ] Transcript: audio plays, active segment highlights, clicking anywhere on a
       segment (or its timecode) seeks to that segment's exact start, change

@@ -49,7 +49,7 @@ public struct AccessChecklistPresentation: Equatable {
     static let missingModelMessage = "Open this model's page and click Agree."
     static let pendingModelMessage =
         "Your access request is waiting for the model authors' approval. This can take time. "
-        + "Select Check again later, or skip for now and finish in Settings."
+        + "Select Check again later. You can skip this for now and finish it in Settings."
     static let openModelPageTitle = "Open model page"
     static let createTokenTitle = "Create a Read token"
 

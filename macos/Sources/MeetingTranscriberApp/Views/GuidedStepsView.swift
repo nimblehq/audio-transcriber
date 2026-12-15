@@ -14,10 +14,12 @@ struct GuidedStepsView: View {
     let step: GuidedStep
     @Binding var token: String
     let busy: Bool
+    /// "Skip for now" in the wizard, "Cancel" in Settings.
+    let exitTitle: String
     let onNext: () -> Void
     let onBack: () -> Void
     let onSubmit: () -> Void
-    let onSkip: () -> Void
+    let onExit: () -> Void
 
     @Environment(\.openURL) private var openURL
     @State private var copied = false
@@ -38,7 +40,7 @@ struct GuidedStepsView: View {
             Text(intro.title).font(.title2.weight(.semibold))
             paragraphs(intro)
             HStack {
-                skipButton
+                exitButton
                 Spacer()
                 // The guided path is the default action (BR-15).
                 Button(GuidedSetupContent.startTitle, action: onNext)
@@ -114,7 +116,7 @@ struct GuidedStepsView: View {
 
     private func footer(_ step: GuidedSetupContent.Step) -> some View {
         HStack {
-            skipButton
+            exitButton
             Spacer()
             Button("Back", action: onBack)
                 .disabled(busy)
@@ -140,8 +142,8 @@ struct GuidedStepsView: View {
         }
     }
 
-    private var skipButton: some View {
-        Button(GuidedSetupContent.skipTitle, action: onSkip)
+    private var exitButton: some View {
+        Button(exitTitle, action: onExit)
             .disabled(busy)
     }
 

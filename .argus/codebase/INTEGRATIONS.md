@@ -6,7 +6,7 @@
 - **Token config (two modes, see `config.py`):**
   - Dev checkout: `HF_TOKEN` env / `.env` (`.env.example` template)
   - Bundled service: Application Support `service_config` (ambient env/.env ignored — BR-19/BR-21); `current_hf_token()` re-reads live so a runtime change applies without restart
-- **macOS UI:** token entered in first-run `SetupWizardView` and editable in `SettingsView` (#104); `SettingsTokenModel` → `ProvisioningController.submit(token:)` (`macos/Sources/MeetingTranscriberKit/Settings/SettingsTokenModel.swift`)
+- **macOS UI:** token entered in first-run `SetupWizardView` and editable in `SettingsView` (#104); `SettingsTokenModel` → `HuggingFaceSetupModel`, the same setup flow as the wizard (`macos/Sources/MeetingTranscriberKit/Settings/SettingsTokenModel.swift`)
 - **Graceful degradation:** empty token disables diarization rather than failing (BR-10)
 - **Usage:** `backend/services/transcriber.py`
 

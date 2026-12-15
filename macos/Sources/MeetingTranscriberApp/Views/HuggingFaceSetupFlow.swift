@@ -3,12 +3,21 @@ import MeetingTranscriberKit
 
 /// The shared HuggingFace setup flow: intro and guided steps (#159), token
 /// entry, access check, checklist, then the model download. Hosted by the setup
-/// wizard and, from #161, by Settings. "Skip for now" is on every screen and
-/// explains what is lost before it finishes setup (BR-15..BR-17).
-/// Spec: docs/specs/guided-huggingface-setup.md (BR-1..BR-17).
+/// wizard and by Settings (BR-18), which differ only in their exit button. In the
+/// wizard, "Skip for now" explains what is lost before it finishes setup
+/// (BR-15..BR-17); in Settings, "Cancel" leaves the flow and keeps the token.
+/// Spec: docs/specs/guided-huggingface-setup.md (BR-1..BR-20).
 /// Plan: docs/plans/guided-huggingface-setup/plan.md (TD-6, State Transitions).
 struct HuggingFaceSetupFlow: View {
+    enum Exit {
+        /// Clear the token and finish setup with transcription only.
+        case skip
+        /// Leave the flow; the stored token stays as it is.
+        case cancel(() -> Void)
+    }
+
     let model: HuggingFaceSetupModel
+    let exit: Exit
     let onComplete: () -> Void
 
     @State private var phase: HuggingFaceSetupPhase
@@ -18,13 +27,12 @@ struct HuggingFaceSetupFlow: View {
     @State private var busy = false
     @State private var confirmingSkip = false
 
-    init(model: HuggingFaceSetupModel, onComplete: @escaping () -> Void) {
+    init(model: HuggingFaceSetupModel, exit: Exit, onComplete: @escaping () -> Void) {
         self.model = model
+        self.exit = exit
         self.onComplete = onComplete
         _phase = State(initialValue: model.phase)
-        if case let .checklist(result) = model.phase {
-            _lastResult = State(initialValue: result)
-        }
+        _lastResult = State(initialValue: model.lastCheck)
     }
 
     var body: some View {
@@ -35,6 +43,8 @@ struct HuggingFaceSetupFlow: View {
             } message: {
                 Text(GuidedSetupContent.skipMessage)
             }
+            // Entry with a stored token: check it at once (BR-19, BR-20).
+            .onAppear { run { await model.open() } }
             .task(id: isDownloading) { await pollWhileDownloading() }
             .onChange(of: phase) { newValue in
                 if case let .checklist(result) = newValue { lastResult = result }
@@ -51,10 +61,11 @@ struct HuggingFaceSetupFlow: View {
                 step: step,
                 token: $token,
                 busy: busy,
+                exitTitle: exitTitle,
                 onNext: { phase = model.next() },
                 onBack: { phase = model.back() },
                 onSubmit: submit,
-                onSkip: { confirmingSkip = true }
+                onExit: leave
             )
         case .checking:
             if let lastResult {
@@ -100,7 +111,7 @@ struct HuggingFaceSetupFlow: View {
                 }
             }
             HStack {
-                skipButton
+                exitButton
                 Spacer()
             }
         }
@@ -121,7 +132,7 @@ struct HuggingFaceSetupFlow: View {
                 .foregroundStyle(.orange).font(.headline)
             Text(message).foregroundStyle(.secondary)
             HStack {
-                skipButton
+                exitButton
                 Spacer()
                 Button("Retry") { run { await model.retry() } }
                     .keyboardShortcut(.defaultAction)
@@ -130,9 +141,16 @@ struct HuggingFaceSetupFlow: View {
         }
     }
 
-    private var skipButton: some View {
-        Button(GuidedSetupContent.skipTitle) { confirmingSkip = true }
+    private var exitButton: some View {
+        Button(exitTitle, action: leave)
             .disabled(busy)
+    }
+
+    private var exitTitle: String {
+        switch exit {
+        case .skip: return GuidedSetupContent.skipTitle
+        case .cancel: return GuidedSetupContent.cancelTitle
+        }
     }
 
     // MARK: Actions
@@ -144,6 +162,13 @@ struct HuggingFaceSetupFlow: View {
     private var isDownloading: Bool {
         if case .downloading = phase { return true }
         return false
+    }
+
+    private func leave() {
+        switch exit {
+        case .skip: confirmingSkip = true
+        case let .cancel(onCancel): onCancel()
+        }
     }
 
     private func submit() {
@@ -174,6 +199,8 @@ struct HuggingFaceSetupFlow: View {
     private func pollWhileDownloading() async {
         while isDownloading && !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
+            // Settings can close mid-download: a cancelled poll is not a failure.
+            guard !Task.isCancelled else { return }
             phase = await model.refresh()
         }
     }

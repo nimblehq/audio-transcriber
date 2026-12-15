@@ -253,4 +253,89 @@ func runHuggingFaceSetupModelTests() {
         }
         expect(log.bodies.contains { $0.contains("\"hf_token\":\"\"") }, "skip clears the token")
     }
+    suite("A download in Settings shows although provisioning is complete (#161 AC-2)") {
+        let running = AccessFixtures.status(state: "downloading", progress: 40, completed: true, tokenStored: true)
+        expectEqual(HuggingFaceSetupPhase.from(AccessFixtures.decodeStatus(running)), .downloading(progress: 40),
+                    "running → progress")
+        let access = AccessFixtures.status(state: "failed", error: "raw", failure: "access",
+                                           accessCheck: AccessFixtures.twoOfThree, completed: true, tokenStored: true)
+        expectEqual(HuggingFaceSetupPhase.from(AccessFixtures.decodeStatus(access)),
+                    .checklist(AccessFixtures.decodeCheck(AccessFixtures.twoOfThree)), "access failure → checklist")
+        let done = AccessFixtures.status(state: "completed", progress: 100, completed: true, tokenStored: true)
+        expectEqual(HuggingFaceSetupPhase.from(AccessFixtures.decodeStatus(done)),
+                    .completed(diarizationAvailable: true), "finished → completed")
+    }
+
+    suite("An update adds a gated model: only that model is flagged (#161 AC-3, BR-19, EC-9)") {
+        let log = RequestLog()
+        MockURLProtocol.handler = { request, body in
+            log.add(request, body)
+            return ok(AccessFixtures.onlyNewMissing)
+        }
+        runBlockingHF {
+            let model = makeModel(AccessFixtures.status(tokenStored: true))
+            expectEqual(model.phase, .checking, "no intro for a stored token")
+            let phase = await model.open()
+            guard case let .checklist(result) = phase else { return expect(false, "expected a checklist, got \(phase)") }
+            let flagged = AccessChecklistPresentation(result: result, guide: model.guide).lines
+                .filter { $0.status != .granted }
+            expectEqual(flagged.map(\.title), ["Speaker diarization community-1"], "one line to fix")
+            _ = await model.open()
+        }
+        expectEqual(log.paths.map { String($0.split(separator: "/").last!) }, ["access-check"],
+                    "one check per entry, token not re-sent, no download")
+    }
+
+    suite("Every grant in place: no step, straight to the download (#161 AC-4, BR-20)") {
+        let log = RequestLog()
+        MockURLProtocol.handler = { request, body in
+            log.add(request, body)
+            if request.url!.path.hasSuffix("/access-check") { return ok(AccessFixtures.allGranted) }
+            return ok(AccessFixtures.status(state: "downloading", progress: 10, tokenStored: true))
+        }
+        runBlockingHF {
+            let model = makeModel(AccessFixtures.status(tokenStored: true))
+            expectEqual(await model.open(), .downloading(progress: 10), "download starts")
+            expectEqual(model.lastCheck, AccessFixtures.decodeCheck(AccessFixtures.allGranted), "the check passed")
+        }
+        expectEqual(log.count("/provisioning/token"), 0, "token not asked again")
+    }
+
+    suite("A revoked token flags the token line, not the models (#161 AC-5, EC-10)") {
+        MockURLProtocol.handler = { _, _ in ok(AccessFixtures.invalidToken) }
+        runBlockingHF {
+            let phase = await makeModel(AccessFixtures.status(tokenStored: true)).open()
+            guard case let .checklist(result) = phase else { return expect(false, "expected a checklist, got \(phase)") }
+            let lines = AccessChecklistPresentation(result: result).lines
+            expectEqual(lines.map(\.status), [.missing, .notChecked, .notChecked, .notChecked], "only the token")
+        }
+    }
+
+    suite("Opening without a token, or during a download, checks nothing") {
+        MockURLProtocol.handler = { request, _ in
+            expect(false, "unexpected request \(request.url!.path)")
+            return ok(AccessFixtures.status())
+        }
+        runBlockingHF {
+            expectEqual(await makeModel().open(), .step(.intro), "no token → intro")
+            let running = AccessFixtures.status(state: "downloading", progress: 60, completed: true, tokenStored: true)
+            expectEqual(await makeModel(running).open(), .downloading(progress: 60), "progress resumes")
+        }
+    }
+
+    suite("Two Settings screens open: the second uses the running check's result (EC-11)") {
+        let log = RequestLog()
+        MockURLProtocol.handler = { request, body in
+            log.add(request, body)
+            if request.url!.path.hasSuffix("/access-check") {
+                return .init(status: 409, body: Data(#"{"detail":"check_in_progress"}"#.utf8))
+            }
+            return ok(AccessFixtures.status(accessCheck: AccessFixtures.twoOfThree, completed: true, tokenStored: true))
+        }
+        runBlockingHF {
+            let model = makeModel(AccessFixtures.status(completed: true, tokenStored: true))
+            expectEqual(await model.open(), .checklist(AccessFixtures.decodeCheck(AccessFixtures.twoOfThree)), "checklist")
+        }
+        expectEqual(log.count("/access-check"), 1, "no second check")
+    }
 }

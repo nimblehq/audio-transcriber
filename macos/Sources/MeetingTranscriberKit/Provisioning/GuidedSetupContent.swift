@@ -46,10 +46,17 @@ public struct GuidedSetupContent {
 
     public static let startTitle = "Set up speaker identification"
     public static let skipTitle = "Skip for now"
+    /// Settings replaces "Skip for now" with this: it leaves the flow and keeps
+    /// the stored token.
+    public static let cancelTitle = "Cancel"
     public static let skipConfirmTitle = "Skip speaker identification?"
     public static let skipMessage = "Without it, everyone in a meeting shows as one speaker. "
         + "You can set it up later in Settings."
     public static let skipConfirmAction = "Finish setup"
+
+    /// Shown in Settings while no token is stored.
+    public static let offMessage = "Everyone in a meeting shows as one speaker. "
+        + "Set up speaker identification to see who said what."
 
     static let joinURL = URL(string: "https://huggingface.co/join")!
     static let loginURL = URL(string: "https://huggingface.co/login")!

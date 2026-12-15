@@ -12,6 +12,11 @@ child-process plumbing and UI flows without the multi-GB ML stack. It:
     audio) so the meeting UI can be worked on in dev. Mutating endpoints
     (create/patch/rename/delete/retry/cancel) are stateless no-ops over that
     single fixture — enough to click through the detail view without 500s.
+Env vars simulate an existing user (#161):
+  - MT_STUB_HF_TOKEN=<token>: a token is already stored (scripted as below);
+  - MT_STUB_PROVISIONED=1: provisioning is already complete, so the app opens on
+    the main window;
+  - MT_STUB_DIARIZATION_ERROR=<text>: the canned meeting's diarization failed.
 The real self-contained PyInstaller service is embedded/smoke-tested at Milestone D0.
 """
 
@@ -32,10 +37,10 @@ NONCE = os.environ.get("MT_SERVICE_NONCE", "")
 
 # In-memory provisioning state (mirrors ProvisioningStatus).
 _state = {
-    "provisioning_completed": False,
-    "models_present": False,
+    "provisioning_completed": os.environ.get("MT_STUB_PROVISIONED") == "1",
+    "models_present": os.environ.get("MT_STUB_PROVISIONED") == "1",
     "whisper_model": "large-v3",
-    "diarization_available": False,
+    "diarization_available": bool(os.environ.get("MT_STUB_HF_TOKEN")),
     "download_state": "idle",
     "download_progress": 0,
     "download_error": None,
@@ -65,7 +70,7 @@ _state["hf_setup"] = {
         {"repo_id": repo, "display_name": name, "page_url": f"https://huggingface.co/{repo}"} for repo, name in _GATED
     ],
 }
-_token = {"value": ""}
+_token = {"value": os.environ.get("MT_STUB_HF_TOKEN", "")}
 _ACCESS_FAILURE_MESSAGE = "HuggingFace access is incomplete: the token or a model's conditions need attention."
 
 
@@ -143,6 +148,7 @@ DETAIL = {
         "job_id": DEMO_ID,
         "speakers": {"SPEAKER_00": "Alice", "SPEAKER_01": "Bob"},
         "error": None,
+        "diarization_error": os.environ.get("MT_STUB_DIARIZATION_ERROR"),
         "context": "Quarterly planning",
     },
     "transcript": {
