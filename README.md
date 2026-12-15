@@ -2,11 +2,24 @@
 
 Local audio/video transcription with speaker diarization, speaker labeling, and AI-powered meeting analysis. Built with WhisperX and Claude.
 
-Works in two ways:
+Works in three ways:
+- **macOS app** -- download Blah and double-click; no Terminal needed
 - **Web app** -- upload recordings, view synced transcripts, rename speakers, and generate AI analyses from your browser
 - **CLI** -- transcribe files directly from the terminal
 
-## Getting Started
+## macOS App
+
+The quickest way to start on a Mac with Apple Silicon (macOS 13 or later).
+
+1. Download `Blah-<version>.zip` from the [latest release](https://github.com/nimblehq/audio-transcriber/releases/latest), unzip it and move `Blah.app` to Applications.
+2. Open the app. The first time, macOS blocks it because it is not notarized by Apple. Click **Done**, then go to **System Settings → Privacy & Security** and click **Open Anyway**. On macOS 13 and 14, you can right-click the app and choose **Open** instead.
+3. Follow the setup wizard. It guides you through the free HuggingFace account, model conditions and token that speaker identification needs, and checks your access before it downloads the models. You can skip this and finish it later in Settings.
+
+The app updates itself. See [docs/macos-app.md](docs/macos-app.md) for how it works and how to build it.
+
+## Getting Started from Source
+
+Follow these steps to run the web app or the CLI. You don't need them for the macOS app.
 
 ### Step 0: Open Terminal
 
@@ -66,18 +79,33 @@ make setup
 
 `make setup` creates an isolated Python environment and installs all dependencies. This may take a few minutes (PyTorch is a large download).
 
-### Step 4: Get a HuggingFace token (free)
+### Step 4: Set up speaker identification (HuggingFace)
 
-Speaker identification requires a free HuggingFace account and token.
+Speaker identification labels who said what. It uses models hosted on HuggingFace and takes about five minutes to set up with a free account. These are the same steps as in the macOS app.
 
-1. Create an account at https://huggingface.co
-2. Go to https://huggingface.co/settings/tokens and create a token (choose "Read" access)
-3. Accept the license agreement on each of these model pages (click "Agree and access repository" on each):
-   - https://huggingface.co/pyannote/speaker-diarization-3.1
-   - https://huggingface.co/pyannote/segmentation-3.0
-   - https://huggingface.co/pyannote/speaker-diarization-community-1
+You can skip this step. Without it, everyone in a meeting shows as one speaker.
 
-### Step 5: Configure your `.env` file
+**1. Create or sign in to a HuggingFace account**
+
+[Create an account](https://huggingface.co/join) or [sign in](https://huggingface.co/login). Use the same account for every step that follows.
+
+**2. Accept each model's conditions**
+
+Open each of these models and fill in the short form at the top of the page:
+
+- [Segmentation 3.0](https://huggingface.co/pyannote/segmentation-3.0)
+- [Speaker diarization 3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
+- [Speaker diarization community-1](https://huggingface.co/pyannote/speaker-diarization-community-1)
+
+The form asks for your company or university and your website or use case. Then click **Agree**. Approval is instant. Accepting shares your HuggingFace username and email with the model's authors.
+
+**3. Create a token**
+
+Open the [token page](https://huggingface.co/settings/tokens/new?tokenType=read). The token type is already set to **Read**: keep it. Enter `Blah` as the name, click **Create token** and copy the token HuggingFace shows you.
+
+**4. Paste your token**
+
+Create your `.env` file:
 
 ```bash
 cp .env.example .env
@@ -89,9 +117,16 @@ Open `.env` in any text editor (TextEdit on macOS, or `nano .env` in Terminal) a
 HF_TOKEN=hf_your_token_here
 ```
 
-The `.env` file is gitignored, so your keys stay private.
+The `.env` file is gitignored, so your token stays private. If you change it later, restart the app.
 
-### Step 6: Run the app
+**If speakers are not identified**, check these common causes:
+
+- **Wrong token type:** a fine-grained token may not be allowed to open these models. Create a new token with the **Read** type.
+- **Different account:** the token must come from the same HuggingFace account that accepted the conditions. Accept them again while signed in to the token's account.
+- **Incomplete paste:** a token starts with `hf_`. Copy the whole token with the copy button on HuggingFace.
+- **Expired or deleted token:** create a new Read token and paste it into `.env`.
+
+### Step 5: Run the app
 
 ```bash
 make run
