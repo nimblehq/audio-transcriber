@@ -49,7 +49,10 @@ _lock = threading.Lock()
 # Scripted from the pasted token so the setup flow can be exercised by hand:
 #   a token containing "invalid"  -> invalid_token (token line missing)
 #   a token containing "missing"  -> action_needed (second model missing)
+#   a token containing "finegrained" -> action_needed (every model missing)
+#   a token containing "pending"  -> action_needed (last model awaiting approval)
 #   a token containing "offline"  -> unreachable
+#   a token containing "ratelimited" -> rate_limited
 #   any other non-empty token     -> all_granted
 _GATED = [
     ("pyannote/segmentation-3.0", "Segmentation 3.0"),
@@ -81,6 +84,14 @@ def _access_check(token: str) -> dict:
         outcome, token_line, statuses = "invalid_token", {"status": "missing"}, unchecked
     elif "offline" in token:
         outcome, token_line, statuses = "unreachable", {"status": "not_checked"}, unchecked
+    elif "ratelimited" in token:
+        outcome, token_line, statuses = "rate_limited", {"status": "not_checked"}, unchecked
+    elif "finegrained" in token:
+        outcome, statuses = "action_needed", ["missing"] * len(_GATED)
+        token_line = {**granted_token, "role": "fineGrained", "can_read_gated_repos": False}
+    elif "pending" in token:
+        outcome, token_line = "action_needed", granted_token
+        statuses = ["granted"] * (len(_GATED) - 1) + ["pending"]
     elif "missing" in token:
         outcome, token_line = "action_needed", granted_token
         statuses = ["granted", "missing"] + ["granted"] * (len(_GATED) - 2)
