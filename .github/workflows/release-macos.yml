@@ -40,6 +40,13 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # Full history so the service pin check can diff against the pinned commit.
+          fetch-depth: 0
+
+      # Refuse to ship an app whose bundled service predates the backend it
+      # calls (#167): that build fails at runtime with 405s on new endpoints.
+      - name: Check the bundled service is current
+        run: bash macos/scripts/check_service_pin.sh
 
       - name: Select Xcode (Swift 6+)
         run: |
