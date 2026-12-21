@@ -30,6 +30,28 @@ pyinstaller MeetingTranscriber.spec
 # 3. The bundle is written to dist/MeetingTranscriber/
 ```
 
+## Publishing and pinning a service build
+
+The macOS app does not build the service. `release-macos.yml` downloads the
+build pinned in `macos/service-manifest.json`. Rebuild and re-pin whenever the
+service code changes, or the app ships an old backend (#167).
+
+```bash
+# 1. Package the build and rewrite the pinned manifest
+VERSION=service-1.2.0 ./macos/scripts/package_service.sh
+
+# 2. Publish the zip as a release asset (not marked as the latest release)
+gh release create service-1.2.0 macos/build/MeetingTranscriberService-service-1.2.0.zip \
+  --title "Bundled service 1.2.0" --latest=false --notes "..."
+
+# 3. Commit macos/service-manifest.json in a PR
+```
+
+`macos/scripts/check_service_pin.sh` fails when `backend/`, `config.py`,
+`service_main.py`, `templates/`, `requirements.txt` or the spec changed after
+the pinned commit. It runs in CI ("Bundled service is current") and before each
+macOS release build.
+
 ## Running the bundle
 
 The bundled executable (`dist/MeetingTranscriber/MeetingTranscriber`) is the
