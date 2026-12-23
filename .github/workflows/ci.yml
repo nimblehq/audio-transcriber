@@ -55,6 +55,21 @@ jobs:
       - name: Run tests with coverage
         run: pytest --cov --cov-report=term-missing --cov-fail-under=80
 
+  # The macOS app embeds a prebuilt service pinned in macos/service-manifest.json.
+  # Fail when service code changed after that pin, so a stale bundle cannot ship
+  # unnoticed (#167). Not a required check: a backend PR can merge first and the
+  # service be rebuilt and re-pinned in a follow-up before the next release.
+  service-pin:
+    name: Bundled service is current
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the pinned service commit
+        run: bash macos/scripts/check_service_pin.sh
+
   # Detect whether the Swift/macOS app is affected so the expensive (~10x-cost)
   # macOS job only runs when it needs to. This is a job-level gate, NOT a
   # top-level `paths:` filter: a workflow skipped by `paths:` leaves its required
